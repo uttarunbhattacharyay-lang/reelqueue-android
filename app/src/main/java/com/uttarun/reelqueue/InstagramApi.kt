@@ -78,10 +78,11 @@ object InstagramApi {
     data class Discovered(val name: String?, val followers: Int?, val media: List<JSONObject>)
 
     /** Another Business/Creator account's public info + recent media. No view counts are exposed. */
-    suspend fun businessDiscovery(s: Settings, username: String): Discovered = withContext(Dispatchers.IO) {
+    suspend fun businessDiscovery(s: Settings, username: String, limit: Int = 50): Discovered = withContext(Dispatchers.IO) {
         val fields = "business_discovery.username($username)" +
-            "{username,name,followers_count,media.limit(50)" +
-            "{id,media_type,media_product_type,permalink,like_count,comments_count,timestamp,caption,thumbnail_url}}"
+            "{username,name,followers_count,media.limit($limit)" +
+            "{id,media_type,media_product_type,permalink,like_count,comments_count,timestamp,caption," +
+            "thumbnail_url,media_url,children{media_type,media_url}}}"
         val bd = get("${s.apiVersion}/${s.igUserId}", mapOf("fields" to fields, "access_token" to s.accessToken))
             .getJSONObject("business_discovery")
         val arr = bd.optJSONObject("media")?.optJSONArray("data") ?: JSONArray()
@@ -114,26 +115,71 @@ object InstagramApi {
                 .build()
             exec(upload)
 
-            val deadline = System.currentTimeMillis() + 6 * 60_000
-            while (true) {
-                val st = get(
-                    "${s.apiVersion}/$containerId",
-                    mapOf("fields" to "status_code,status", "access_token" to s.accessToken)
-                )
-                val code = st.optString("status_code")
-                if (code == "FINISHED") break
-                if (code == "ERROR" || code == "EXPIRED") {
-                    throw IGException("Instagram couldn't process the video: ${st.optString("status")}")
-                }
-                if (System.currentTimeMillis() > deadline) {
-                    throw IGException("Timed out waiting for Instagram to process the video")
-                }
-                delay(10_000)
-            }
-
-            post(
-                "${s.apiVersion}/${s.igUserId}/media_publish",
-                mapOf("creation_id" to containerId, "access_token" to s.accessToken)
-            ).getString("id")
+            waitFinished(s, containerId)
+            publish(s, containerId)
         }
+
+    private suspend fun waitFinished(s: Settings, containerId: String) {
+        val deadline = System.currentTimeMillis() + 6 * 60_000
+        while (true) {
+            val st = get(
+                "${s.apiVersion}/$containerId",
+                mapOf("fields" to "status_code,status", "access_token" to s.accessToken)
+            )
+            val code = st.optString("status_code")
+            if (code == "FINISHED" || code.isBlank()) return
+            if (code == "ERROR" || code == "EXPIRED") {
+                throw IGException("Instagram couldn't process the media: ${st.optString("status")}")
+            }
+            if (System.currentTimeMillis() > deadline) {
+                throw IGException("Timed out waiting for Instagram to process the media")
+            }
+            delay(5_000)
+        }
+    }
+
+    private fun publish(s: Settings, containerId: String): String =
+        post(
+            "${s.apiVersion}/${s.igUserId}/media_publish",
+            mapOf("creation_id" to containerId, "access_token" to s.accessToken)
+        ).getString("id")
+
+    private fun baseParams(s: Settings, caption: String?, collaborators: List<String>?) =
+        mutableMapOf("access_token" to s.accessToken).apply {
+            caption?.let { put("caption", it) }
+            if (!collaborators.isNullOrEmpty()) put("collaborators", JSONArray(collaborators).toString())
+        }
+
+    /** Publish a single photo. Instagram fetches the image from [imageUrl] itself. */
+    suspend fun publishImage(s: Settings, imageUrl: String, caption: String, collaborators: List<String>?): String =
+        withContext(Dispatchers.IO) {
+            val params = baseParams(s, caption, collaborators).apply { put("image_url", imageUrl) }
+            val id = post("${s.apiVersion}/${s.igUserId}/media", params).getString("id")
+            waitFinished(s, id)
+            publish(s, id)
+        }
+
+    /** Publish a carousel. [items] = (media_type, url) pairs, max 10. */
+    suspend fun publishCarousel(
+        s: Settings, items: List<Pair<String, String>>, caption: String, collaborators: List<String>?,
+    ): String = withContext(Dispatchers.IO) {
+        val childIds = items.take(10).map { (type, url) ->
+            val params = baseParams(s, null, null).apply {
+                put("is_carousel_item", "true")
+                if (type == "VIDEO") {
+                    put("media_type", "VIDEO"); put("video_url", url)
+                } else {
+                    put("image_url", url)
+                }
+            }
+            post("${s.apiVersion}/${s.igUserId}/media", params).getString("id")
+        }
+        childIds.forEach { waitFinished(s, it) }
+        val parent = baseParams(s, caption, collaborators).apply {
+            put("media_type", "CAROUSEL"); put("children", childIds.joinToString(","))
+        }
+        val id = post("${s.apiVersion}/${s.igUserId}/media", parent).getString("id")
+        waitFinished(s, id)
+        publish(s, id)
+    }
 }

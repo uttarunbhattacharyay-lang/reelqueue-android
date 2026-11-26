@@ -18,6 +18,7 @@ data class Settings(
     val postMinute: Int = 0,
     val autopost: Boolean = false,
     val autoPick: Boolean = true,
+    val autoPickPosts: Boolean = false, // let auto-pick choose photo/carousel posts too
     val captionMode: String = "rotate", // rotate | random
     val captionIndex: Int = 0,
     val addCollaborator: Boolean = false,
@@ -34,6 +35,7 @@ data class Profile(
     val addedAt: Long = 0,
     val lastRefreshed: Long? = null,
     val active: Boolean = true,
+    val itemsOnly: Boolean = false, // creator approved specific reels/posts, not their whole profile
 )
 
 data class Reel(
@@ -52,6 +54,7 @@ data class Reel(
     val postedMediaId: String? = null,
     val postedAt: Long? = null,
     val error: String? = null,
+    val kind: String = "reel", // reel | image | carousel | post (post = not identified yet)
 )
 
 data class Caption(val id: Long = 0, val text: String = "", val active: Boolean = true)

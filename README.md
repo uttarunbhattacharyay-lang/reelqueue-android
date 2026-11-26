@@ -2,7 +2,7 @@
 
 Feature creators' Reels on your shoutout page, with their permission:
 
-- **Profiles:** Mark a creator after they've said yes. Their reels are pulled in and ranked by likes and comments.
+- **Profiles:** Mark a creator's whole profile, or just a single reel or post they approved. Profiles are pulled in and ranked by likes and comments.
 - **Captions:** Write any number of templates, used one by one or at random. The creator is always credited as `@handle`.
 - **Daily autopost:** At your chosen time, the app downloads the next reel with yt-dlp (via youtubedl-android, the same engine Seal uses) and posts it through Instagram's official API. It runs in the background even when the app is closed.
 

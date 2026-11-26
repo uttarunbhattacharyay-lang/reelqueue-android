@@ -236,44 +236,80 @@ fun QueueScreen(toast: (String) -> Unit) {
 @Composable
 fun ProfilesScreen(toast: (String) -> Unit, onOpen: (Long) -> Unit) {
     val d = Store.data
+    var single by rememberSaveable { mutableStateOf(false) }
+    var link by rememberSaveable { mutableStateOf("") }
     var username by rememberSaveable { mutableStateOf("") }
     var note by rememberSaveable { mutableStateOf("") }
     var confirmed by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { Header("Profiles", "Creators who've said yes to being featured. Their best reels are pulled in automatically.") }
+        item { Header("Profiles", "Mark a creator's whole profile, or just one reel or post they said yes to.") }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = !single, onClick = { single = false }, label = { Text("Whole profile") })
+                FilterChip(selected = single, onClick = { single = true }, label = { Text("Single reel or post") })
+            }
+        }
         item {
             Panel {
-                OutlinedTextField(username, { username = it }, Modifier.fillMaxWidth(), singleLine = true,
-                    label = { Text("Username or profile link") }, placeholder = { Text("@creator") })
+                if (single) {
+                    OutlinedTextField(link, { link = it }, Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text("Reel or post link") }, placeholder = { Text("instagram.com/reel/… or /p/…") })
+                    OutlinedTextField(username, { username = it }, Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true,
+                        label = { Text("Creator's username") }, placeholder = { Text("@creator") })
+                } else {
+                    OutlinedTextField(username, { username = it }, Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text("Username or profile link") }, placeholder = { Text("@creator") })
+                }
                 OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true,
                     label = { Text("Permission note") }, placeholder = { Text("Said yes in DM, 26 Nov") })
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp).clickable { confirmed = !confirmed }) {
                     Checkbox(confirmed, { confirmed = it })
-                    Text("This creator has given me permission to repost their reels with credit", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        if (single) "This creator has given me permission to repost this with credit"
+                        else "This creator has given me permission to repost their reels with credit",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
                 Button(
                     onClick = {
-                        val u = Engine.normalizeUsername(username)
-                        when {
-                            u.isBlank() -> toast("Enter a username.")
-                            !confirmed -> toast("Tick the box confirming you have this creator's permission.")
-                            else -> {
-                                val id = Engine.addProfile(u, note.trim())
-                                username = ""; note = ""; confirmed = false
-                                Jobs.run("Fetching reels", toast) {
-                                    try {
-                                        Engine.refreshProfile(id)
-                                        "Marked @$u ✓"
-                                    } catch (e: Exception) {
-                                        "Marked @$u, but couldn't fetch reels (${e.message}). You can paste reel links on their page."
-                                    }
+                        if (!confirmed) {
+                            toast("Tick the box confirming you have this creator's permission.")
+                            return@Button
+                        }
+                        if (single) {
+                            try {
+                                val (pid, _) = Engine.markItem(link, username, note.trim())
+                                link = ""; username = ""; note = ""; confirmed = false
+                                Jobs.run("Checking post", toast) {
+                                    try { Engine.refreshProfile(pid) } catch (e: Exception) { }
+                                    "Added to queue ✓"
+                                }
+                            } catch (e: Exception) {
+                                toast(e.message ?: "Couldn't add that link.")
+                            }
+                        } else {
+                            val u = Engine.normalizeUsername(username)
+                            if (u.isBlank()) {
+                                toast("Enter a username.")
+                                return@Button
+                            }
+                            val existing = d.profiles.firstOrNull { it.username == u }
+                            val id = Engine.addProfile(u, note.trim())
+                            if (existing?.itemsOnly == true) Engine.updateProfile(id) { it.copy(itemsOnly = false) }
+                            username = ""; note = ""; confirmed = false
+                            Jobs.run("Fetching reels", toast) {
+                                try {
+                                    Engine.refreshProfile(id)
+                                    "Marked @$u ✓"
+                                } catch (e: Exception) {
+                                    "Marked @$u, but couldn't fetch reels (${e.message}). You can paste reel links on their page."
                                 }
                             }
                         }
                     },
                     modifier = Modifier.padding(top = 8.dp),
-                ) { Text("Mark profile") }
+                ) { Text(if (single) "Add to queue" else "Mark profile") }
             }
         }
         item { SectionTitle("Marked (${d.profiles.size})") }
@@ -285,6 +321,7 @@ fun ProfilesScreen(toast: (String) -> Unit, onOpen: (Long) -> Unit) {
                     Text("@${p.username}", fontWeight = FontWeight.SemiBold)
                     p.displayName?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
                     if (!p.active) Pill("paused")
+                    if (p.itemsOnly) Pill("selected posts")
                 }
                 Text(
                     listOfNotNull(
@@ -339,6 +376,23 @@ fun ProfileDetailScreen(pid: Long, onBack: () -> Unit, toast: (String) -> Unit) 
                 TextButton(onClick = { confirmRemove = true }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
             }
         }
+        if (p.itemsOnly) {
+            item {
+                Panel {
+                    Text(
+                        "Only the reels and posts you marked are used for this creator. Auto-pick never chooses from their profile.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            Engine.updateProfile(pid) { it.copy(itemsOnly = false) }
+                            Jobs.run("Fetching reels", toast) { Engine.refreshProfile(pid); "Whole profile approved ✓" }
+                        },
+                        modifier = Modifier.padding(top = 8.dp),
+                    ) { Text("They approved their whole profile") }
+                }
+            }
+        }
         item {
             Panel {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -347,9 +401,9 @@ fun ProfileDetailScreen(pid: Long, onBack: () -> Unit, toast: (String) -> Unit) 
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
                     OutlinedTextField(url, { url = it }, Modifier.weight(1f), singleLine = true,
-                        label = { Text("Add a reel by link") }, placeholder = { Text("instagram.com/reel/…") })
+                        label = { Text("Add a reel or post by link") }, placeholder = { Text("instagram.com/reel/… or /p/…") })
                     TextButton(onClick = {
-                        try { Engine.addReelUrl(pid, url); url = ""; toast("Reel added.") } catch (e: Exception) { toast(e.message ?: "Invalid link") }
+                        try { Engine.addReelUrl(pid, url); url = ""; toast("Added — tap Queue to schedule it.") } catch (e: Exception) { toast(e.message ?: "Invalid link") }
                     }) { Text("Add") }
                 }
             }
@@ -537,6 +591,9 @@ fun SettingsScreen(toast: (String) -> Unit, onLogin: () -> Unit) {
                     FilterChip(selected = s.captionMode == "random", onClick = { setS { it.copy(captionMode = "random") } }, label = { Text("Random") })
                 }
                 ToggleRow("When the queue is empty, pick the best unposted reel automatically", s.autoPick) { on -> setS { it.copy(autoPick = on) } }
+                if (s.autoPick) {
+                    ToggleRow("…and photo / carousel posts too", s.autoPickPosts) { on -> setS { it.copy(autoPickPosts = on) } }
+                }
                 ToggleRow("Send the creator a Collab invite", s.addCollaborator) { on -> setS { it.copy(addCollaborator = on) } }
                 ToggleRow("Also show reels in the main feed grid", s.shareToFeed) { on -> setS { it.copy(shareToFeed = on) } }
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {

@@ -131,6 +131,7 @@ fun ReelCard(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     badge?.let { Pill(it) }
                     Text("@${p?.username ?: "?"}", fontWeight = FontWeight.SemiBold)
+                    Engine.kindLabel(r.kind)?.let { Pill(it, Orange) }
                 }
                 Text(
                     "♥ ${r.likeCount}   💬 ${r.commentsCount}" + (r.postedOn?.let { "   · ${it.take(10)}" } ?: ""),
