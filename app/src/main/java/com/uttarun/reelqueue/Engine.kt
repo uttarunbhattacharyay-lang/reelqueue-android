@@ -1,14 +1,13 @@
 package com.uttarun.reelqueue
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import android.content.Intent
+import android.net.Uri
 
-/** Marked reels → captions → posting. */
+/** Mark → download → suggest caption → you post. */
 object Engine {
-    private val postMutex = Mutex()
-
-    fun loggedIn(s: Settings = Store.data.settings) = s.accessToken.isNotBlank() && s.igUserId.isNotBlank()
 
     /** Finds an Instagram reel/post link inside shared text. */
     fun extractLink(text: String): String? =
@@ -17,133 +16,85 @@ object Engine {
     fun shortcode(url: String): String? =
         Regex("instagram\\.com/(?:[A-Za-z0-9._]+/)?(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)").find(url)?.groupValues?.get(1)
 
-    fun queueList(d: Data = Store.data): List<Reel> =
-        d.reels.filter { it.status == "queued" }.sortedWith(compareBy({ it.queuePos }, { it.id }))
-
-    /** Adds a reel to the end of the queue (or re-queues it). Returns the reel. */
-    fun mark(link: String): Reel {
+    /** Adds a reel and starts downloading it. Returns a short message for the user. */
+    fun mark(ctx: Context, link: String): String {
         val code = shortcode(link) ?: throw IllegalArgumentException("That isn't a link to a reel.")
-        val pos = (queueList().maxOfOrNull { it.queuePos } ?: 0) + 1
         val existing = Store.data.reels.firstOrNull { shortcode(it.permalink) == code }
         if (existing != null) {
-            if (existing.status == "queued") return existing
-            if (existing.status == "posted") throw IllegalStateException("You've already posted this reel.")
-            setReel(existing.id) { it.copy(status = "queued", queuePos = pos, error = null) }
-            return Store.data.reels.first { it.id == existing.id }
+            return when (existing.status) {
+                "failed" -> { retry(ctx, existing.id); "Trying that reel again…" }
+                "posted" -> "You've already posted this reel."
+                else -> "Already in your list."
+            }
         }
-        val r = Reel(id = Store.newId(), permalink = link, queuePos = pos, addedAt = System.currentTimeMillis())
+        val r = Reel(id = Store.newId(), permalink = link, addedAt = System.currentTimeMillis())
         Store.update { it.copy(reels = it.reels + r) }
-        return r
+        Work.download(ctx, r.id)
+        return "Marked ✓ Downloading…"
     }
 
     fun setReel(id: Long, change: (Reel) -> Reel) = Store.update { d ->
         d.copy(reels = d.reels.map { if (it.id == id) change(it) else it })
     }
 
-    fun remove(id: Long) = Store.update { d -> d.copy(reels = d.reels.filter { it.id != id }) }
-
-    fun requeue(id: Long) {
-        val pos = (queueList().maxOfOrNull { it.queuePos } ?: 0) + 1
-        setReel(id) { it.copy(status = "queued", queuePos = pos, error = null) }
+    fun retry(ctx: Context, id: Long) {
+        setReel(id) { it.copy(status = "downloading", error = null) }
+        Work.download(ctx, id)
     }
 
-    fun move(id: Long, up: Boolean) = Store.update { d ->
-        val ids = queueList(d).map { it.id }.toMutableList()
-        val i = ids.indexOf(id)
-        val j = if (up) i - 1 else i + 1
-        if (i < 0 || j !in ids.indices) return@update d
-        java.util.Collections.swap(ids, i, j)
-        d.copy(reels = d.reels.map { r ->
-            val k = ids.indexOf(r.id)
-            if (k >= 0) r.copy(queuePos = k + 1) else r
-        })
-    }
-
-    /** Looks up the creator and thumbnail so the queue can show them. */
-    suspend fun fetchInfo(ctx: Context, id: Long) {
+    fun delete(ctx: Context, id: Long) {
         val r = Store.data.reels.firstOrNull { it.id == id } ?: return
-        val info = SealEngine.inspect(ctx, r.permalink)
-        setReel(id) {
-            it.copy(
-                creator = info.creator ?: it.creator,
-                thumbnailUrl = info.thumbnail ?: it.thumbnailUrl,
-                originalCaption = info.caption ?: it.originalCaption,
-            )
-        }
+        SealEngine.deleteFromGallery(ctx, r.videoUri)
+        Store.update { d -> d.copy(reels = d.reels.filter { it.id != id }) }
     }
 
-    // ---------- captions ----------
-
-    fun buildCaption(d: Data, r: Reel): String {
-        val s = d.settings
-        val handle = r.creator?.let { "@$it" }
-        val override = r.captionOverride
-        val template = if (!override.isNullOrBlank()) {
-            override
-        } else {
-            val caps = d.captions.filter { it.active }.map { it.text }.ifEmpty { listOf("🎥 {handle}") }
-            if (s.captionMode == "random") caps.random() else caps[Math.floorMod(s.captionIndex, caps.size)]
-        }
-        var text = template
-            .replace("{handle}", handle ?: "the creator")
-            .replace("{username}", r.creator ?: "creator")
-            .replace("{link}", r.permalink)
-        if (handle != null && !text.lowercase().contains(handle.lowercase())) text += "\n\n🎥 $handle" // always credit
-        if (s.hashtags.isNotBlank()) text += "\n\n" + s.hashtags.trim()
-        return text.take(2200)
-    }
-
-    // ---------- posting ----------
-
-    /** Posts [reelId], or the first reel in the queue. Returns the new media id, or null if nothing to post. */
-    suspend fun postNext(ctx: Context, reelId: Long? = null): String? = postMutex.withLock {
-        var s = Store.data.settings
-        if (!loggedIn(s)) throw IllegalStateException("Log in with Instagram first.")
-        val reel = (if (reelId != null) Store.data.reels.firstOrNull { it.id == reelId && it.status == "queued" } else null)
-            ?: queueList().firstOrNull()
-        if (reel == null) return@withLock null
-
+    /** Runs in the background: download with Seal engine, then write the caption + hashtags. */
+    suspend fun downloadNow(ctx: Context, id: Long) {
+        val r = Store.data.reels.firstOrNull { it.id == id } ?: return
         try {
-            Store.log("info", "Fetching reel with Seal engine…")
-            val info = SealEngine.inspect(ctx, reel.permalink)
-            val creator = info.creator ?: reel.creator
-                ?: throw IllegalStateException("Couldn't find who made this reel, so it can't be credited.")
-            setReel(reel.id) {
-                it.copy(
-                    creator = creator,
-                    thumbnailUrl = info.thumbnail ?: it.thumbnailUrl,
-                    originalCaption = info.caption ?: it.originalCaption,
-                )
-            }
-
-            s = InstagramApi.refreshIfNeeded(s)
-            val fresh = s
-            Store.settings { it.copy(accessToken = fresh.accessToken, tokenTime = fresh.tokenTime) }
-
-            val d = Store.data
-            val caption = buildCaption(d, d.reels.first { it.id == reel.id })
-            Store.log("info", "Posting reel by @$creator…")
-            val mediaId = InstagramApi.publishReel(s, info.videoUrl, caption, if (s.addCollaborator) listOf(creator) else null)
-
-            Store.update { x ->
-                x.copy(
-                    settings = if (reel.captionOverride.isNullOrBlank())
-                        x.settings.copy(captionIndex = x.settings.captionIndex + 1) else x.settings,
-                    reels = x.reels.map {
-                        if (it.id == reel.id) it.copy(
-                            status = "posted", postedMediaId = mediaId,
-                            postedAt = System.currentTimeMillis(), error = null,
+            val dl = SealEngine.download(ctx, r.permalink, id)
+            val (caption, tags) = Suggest.forReel(Store.data, dl.creator, dl.caption)
+            Store.update { d ->
+                d.copy(
+                    settings = d.settings.copy(captionIndex = d.settings.captionIndex + 1),
+                    reels = d.reels.map {
+                        if (it.id == id) it.copy(
+                            status = "ready", creator = dl.creator, originalCaption = dl.caption,
+                            videoUri = dl.videoUri.toString(), caption = caption, hashtags = tags, error = null,
                         ) else it
                     },
                 )
             }
-            Store.log("success", "Posted reel by @$creator ✓")
-            mediaId
         } catch (e: Exception) {
-            val msg = e.message ?: e.toString()
-            setReel(reel.id) { it.copy(status = "failed", error = msg.take(500)) }
-            Store.log("error", "Couldn't post: $msg")
-            throw e
+            setReel(id) { it.copy(status = "failed", error = (e.message ?: e.toString()).take(300)) }
         }
     }
+
+    fun fullText(r: Reel): String = listOf(r.caption.trim(), r.hashtags.trim()).filter { it.isNotEmpty() }.joinToString("\n\n")
+
+    fun copy(ctx: Context, r: Reel) {
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("Caption", fullText(r)))
+    }
+
+    /** Copies the caption and opens Instagram with the video, ready to post. */
+    fun openInInstagram(ctx: Context, r: Reel): String {
+        val uri = r.videoUri ?: return "This reel isn't downloaded yet."
+        copy(ctx, r)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "video/mp4"
+            putExtra(Intent.EXTRA_STREAM, Uri.parse(uri))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val ig = Intent(send).setPackage("com.instagram.android").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            ctx.startActivity(ig)
+            "Caption copied — paste it in Instagram"
+        } catch (e: Exception) {
+            ctx.startActivity(Intent.createChooser(send, "Post with").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            "Caption copied — paste it when posting"
+        }
+    }
+
+    fun markPosted(id: Long) = setReel(id) { it.copy(status = "posted", postedAt = System.currentTimeMillis()) }
 }

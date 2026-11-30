@@ -1,28 +1,27 @@
 # ReelQueue for Android
 
-Log in once. Then, in the Instagram app, open any reel → tap **Share** → **ReelQueue**. ReelQueue fetches the reel with Seal's engine (yt-dlp) and posts it to your account with your hashtags, crediting the creator.
+Mark reels while you scroll Instagram. ReelQueue downloads each one with Seal's engine (yt-dlp), saves it to your gallery, and writes a caption with up to 5 hashtags. You can edit both, then post by hand.
 
 ## Install
 
-Download `ReelQueue.apk` from the latest **Release** of this repo and open it on your phone. If it won't install, use `ReelQueue-universal.apk` instead.
+Download `ReelQueue.apk` from the latest **Release** of this repo and open it on your phone (Android 10 or newer). If it won't install, use `ReelQueue-universal.apk` instead.
 
-## First-time setup (once)
+## How to use
 
-Instagram only allows posting through an official Meta app, so you create one once:
+1. **Log in:** On first launch, log in to Instagram. This is only used for downloading.
+2. **Mark reels:** In Instagram, open a reel → tap **Share** → **ReelQueue**. It downloads in the background.
+3. **Edit:** In ReelQueue, each reel shows its suggested caption and hashtags. Tap ✏️ to edit, or tap **Suggest another** for a different version.
+4. **Post:** Tap **Post**. The caption is copied and Instagram opens with the video, so you just paste the caption.
+5. **Finish:** Tap **I've posted it ✓** to move the reel to your posted list.
 
-1. **Account type:** In Instagram, switch your account to a Professional (Creator or Business) account.
-2. **Create the app:** On a computer, go to developers.facebook.com/apps → Create app → Other → Business.
-3. **Add Instagram:** Add the product **Instagram** → **API setup with Instagram business login**.
-4. **Redirect URL:** In Business login settings, add this OAuth redirect URI: `https://localhost/reelqueue/`
-5. **Tester invite:** Go to App roles → Roles → Add people → Instagram Tester, and enter your username. Then in Instagram, go to Settings → Website permissions → Apps and websites → Tester invites → Accept.
-6. **Connect:** Copy the **Instagram app ID** and **Instagram app secret** into ReelQueue, then tap **Log in with Instagram**.
+Videos are saved to your gallery in **Movies › ReelQueue**.
 
-That's it. ReelQueue refreshes your login automatically, so you don't need to do this again.
+## Captions tab
 
-## Using it
+- **Your page's hashtags:** These are always included first (up to 2).
+- **Caption styles:** They rotate for each new reel. Placeholders:
+  - `{handle}`: the creator's @
+  - `{hook}`: the first line of their caption
+  - `{topic}`: keywords from their caption
 
-- **Mark a reel:** In Instagram, tap Share → ReelQueue (or paste a link in the app).
-- **Hashtags tab:** Your hashtags and caption options. The creator's @ is always included.
-- **Settings:** Choose to post once a day at a set time, or right after you mark a reel.
-
-If posts run late, open Android Settings → Apps → ReelQueue → Battery → **Unrestricted**.
+Instagram allows 5 hashtags per reel, and the app warns you if you go over.

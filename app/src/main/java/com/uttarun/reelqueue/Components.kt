@@ -108,7 +108,7 @@ fun EmptyPanel(text: String) {
 @Composable
 fun ReelCard(
     r: Reel,
-    caption: String? = null,
+    preview: String? = null,
     badge: String? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
@@ -116,11 +116,11 @@ fun ReelCard(
     Panel {
         Row(verticalAlignment = Alignment.Top) {
             AsyncImage(
-                model = r.thumbnailUrl,
+                model = r.videoUri,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .size(width = 56.dp, height = 84.dp)
+                    .size(width = 64.dp, height = 112.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             )
@@ -128,7 +128,7 @@ fun ReelCard(
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     badge?.let { Pill(it) }
-                    Text(r.creator?.let { "@$it" } ?: "Getting details…", fontWeight = FontWeight.SemiBold)
+                    Text(r.creator?.let { "@$it" } ?: "Reel", fontWeight = FontWeight.SemiBold)
                 }
                 Text(
                     r.permalink,
@@ -139,20 +139,15 @@ fun ReelCard(
                     modifier = Modifier.clickable { runCatching { uri.openUri(r.permalink) } },
                 )
                 r.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-            }
-        }
-        caption?.let {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.padding(top = 10.dp).fillMaxWidth(),
-            ) {
-                Text(it, Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall, maxLines = 8, overflow = TextOverflow.Ellipsis)
+                preview?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 7, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 6.dp))
+                }
             }
         }
         Row(
-            Modifier.fillMaxWidth().padding(top = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+            Modifier.fillMaxWidth().padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
             verticalAlignment = Alignment.CenterVertically,
             content = actions,
         )

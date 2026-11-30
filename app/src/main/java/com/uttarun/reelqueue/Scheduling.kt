@@ -17,143 +17,60 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.decode.VideoFrameDecoder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Locale
-import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-class App : Application() {
+class App : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         Store.init(this)
         // Unpacking the Seal engine takes a few seconds on first launch — do it in the background.
         thread { runCatching { SealEngine.ensureInit(this) } }
     }
+
+    // Lets the app show a frame of each downloaded video as its thumbnail
+    override fun newImageLoader(): ImageLoader =
+        ImageLoader.Builder(this).components { add(VideoFrameDecoder.Factory()) }.build()
 }
 
-/**
- * Receives "Share → ReelQueue" from the Instagram app. Marks the reel and closes straight away,
- * so you stay in Instagram.
- */
+/** Receives "Share → ReelQueue" from the Instagram app, marks the reel, and closes so you stay in Instagram. */
 class ShareActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Store.init(this)
-        val text = intent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
-        val link = Engine.extractLink(text)
+        val link = Engine.extractLink(intent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty())
         val msg = if (link == null) {
             "ReelQueue: no Instagram link found"
         } else {
-            try {
-                val r = Engine.mark(link)
-                Work.afterMark(this, r.id)
-                val s = Store.data.settings
-                when {
-                    !Engine.loggedIn(s) -> "Marked ✓ — open ReelQueue and log in to post it"
-                    s.mode == "instant" -> "Marked ✓ Posting now…"
-                    else -> "Marked ✓ #${Engine.queueList().size} in queue · next post ${PostScheduler.timeText(s)}"
-                }
-            } catch (e: Exception) {
-                "ReelQueue: ${e.message}"
-            }
+            try { Engine.mark(applicationContext, link) } catch (e: Exception) { "ReelQueue: ${e.message}" }
         }
-        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
         finish()
     }
 }
 
-class PostWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         Store.init(applicationContext)
-        when (inputData.getString("job")) {
-            "info" -> runCatching { Engine.fetchInfo(applicationContext, inputData.getLong("reel", 0)) }
-            "instant" -> {
-                // Post everything waiting, one after another
-                while (Engine.loggedIn() && Engine.queueList().isNotEmpty()) {
-                    val ok = runCatching { Engine.postNext(applicationContext) }.isSuccess
-                    if (!ok) break
-                }
-            }
-            else -> { // daily
-                try {
-                    if (Store.data.settings.mode == "daily") Engine.postNext(applicationContext)
-                } catch (e: Exception) {
-                    // already logged
-                } finally {
-                    PostScheduler.schedule(applicationContext, ExistingWorkPolicy.APPEND_OR_REPLACE)
-                }
-            }
-        }
+        Engine.downloadNow(applicationContext, inputData.getLong("reel", 0))
         return Result.success()
     }
 }
 
 object Work {
-    private val net = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-
-    fun afterMark(ctx: Context, reelId: Long) {
-        val wm = WorkManager.getInstance(ctx)
-        if (Store.data.settings.mode == "instant" && Engine.loggedIn()) {
-            postAllNow(ctx)
-        } else {
-            val req = OneTimeWorkRequestBuilder<PostWorker>()
-                .setInputData(workDataOf("job" to "info", "reel" to reelId))
-                .setConstraints(net).build()
-            wm.enqueueUniqueWork("info_$reelId", ExistingWorkPolicy.REPLACE, req)
-        }
-    }
-
-    fun postAllNow(ctx: Context) {
-        val req = OneTimeWorkRequestBuilder<PostWorker>()
-            .setInputData(workDataOf("job" to "instant"))
-            .setConstraints(net).build()
-        WorkManager.getInstance(ctx).enqueueUniqueWork("instant", ExistingWorkPolicy.APPEND_OR_REPLACE, req)
-    }
-}
-
-object PostScheduler {
-    private const val WORK = "daily_post"
-
-    private fun nextRun(s: Settings): Calendar {
-        val now = Calendar.getInstance()
-        return (now.clone() as Calendar).apply {
-            set(Calendar.HOUR_OF_DAY, s.postHour)
-            set(Calendar.MINUTE, s.postMinute)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-            if (!after(now)) add(Calendar.DAY_OF_YEAR, 1)
-        }
-    }
-
-    fun schedule(ctx: Context, policy: ExistingWorkPolicy = ExistingWorkPolicy.REPLACE) {
-        val s = Store.data.settings
-        val wm = WorkManager.getInstance(ctx)
-        if (s.mode != "daily" || !Engine.loggedIn(s)) {
-            wm.cancelUniqueWork(WORK)
-            return
-        }
-        val req = OneTimeWorkRequestBuilder<PostWorker>()
-            .setInputData(workDataOf("job" to "daily"))
-            .setInitialDelay(nextRun(s).timeInMillis - System.currentTimeMillis(), TimeUnit.MILLISECONDS)
+    fun download(ctx: Context, reelId: Long) {
+        val req = OneTimeWorkRequestBuilder<DownloadWorker>()
+            .setInputData(workDataOf("reel" to reelId))
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .build()
-        wm.enqueueUniqueWork(WORK, policy, req)
-    }
-
-    fun nextRunText(s: Settings): String =
-        if (s.mode == "instant") "Right after you mark"
-        else SimpleDateFormat("EEE d MMM, h:mm a", Locale.getDefault()).format(nextRun(s).time)
-
-    fun timeText(s: Settings): String {
-        val c = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, s.postHour); set(Calendar.MINUTE, s.postMinute)
-        }
-        return SimpleDateFormat("h:mm a", Locale.getDefault()).format(c.time)
+        // One download at a time, in the order you marked them
+        WorkManager.getInstance(ctx).enqueueUniqueWork("downloads", ExistingWorkPolicy.APPEND_OR_REPLACE, req)
     }
 }
 
