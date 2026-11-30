@@ -4,6 +4,7 @@ package com.uttarun.reelqueue
 
 import android.annotation.SuppressLint
 import android.os.Bundle
+import android.widget.Toast
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -51,6 +52,13 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         LoginState.refresh(this)
+        if (Store.data.settings.quickNotification) QuickNotification.show(this)
+    }
+
+    // Copied a reel link in Instagram? Opening ReelQueue adds it automatically.
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) ClipboardLink.markIfNew(this)?.let { Toast.makeText(this, it, Toast.LENGTH_SHORT).show() }
     }
 }
 
@@ -125,7 +133,7 @@ fun ReelsScreen(toast: (String) -> Unit) {
             Panel {
                 Text("Mark a reel", fontWeight = FontWeight.SemiBold)
                 Text(
-                    "In Instagram, open a reel → tap Share (paper plane) → ReelQueue. Or paste a link:",
+                    "In Instagram: Share (paper plane) → Share to… → ReelQueue. Or tap Copy link, then open ReelQueue (or tap its notification / quick tile) — it's added automatically.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 2.dp),
                 )
@@ -358,6 +366,8 @@ fun SettingsScreen(toast: (String) -> Unit) {
                 LoginCard(toast)
             }
         }
+        item { SectionTitle("Quick add") }
+        item { QuickAddSettings() }
         item { SectionTitle("Downloads") }
         item {
             Panel {
@@ -441,6 +451,41 @@ fun LoginCard(toast: (String) -> Unit) {
                     LoginState.refresh(ctx); session = ""; paste = false; toast("Logged in ✓")
                 } else toast("That doesn't look like a session ID.")
             }, modifier = Modifier.padding(top = 8.dp)) { Text("Save") }
+        }
+    }
+}
+
+@Composable
+fun QuickAddSettings() {
+    val ctx = LocalContext.current
+    val s = Store.data.settings
+    val permission = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) { Store.settings { it.copy(quickNotification = true) }; QuickNotification.show(ctx) }
+    }
+    Panel {
+        Text("After you tap Copy link in Instagram, any of these adds the reel:", style = MaterialTheme.typography.bodyMedium)
+        Text(
+            "• Open ReelQueue — it's added automatically\n• Tap the ReelQueue notification (turn on below)\n• Tap the “Add copied reel” tile in your quick settings (pull down twice → ✏️ edit → drag it in)",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+        ToggleRow("Show “Add copied reel” notification", s.quickNotification) { on ->
+            if (on) {
+                if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                    androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.POST_NOTIFICATIONS) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+                ) {
+                    permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    Store.settings { it.copy(quickNotification = true) }
+                    QuickNotification.show(ctx)
+                }
+            } else {
+                Store.settings { it.copy(quickNotification = false) }
+                QuickNotification.hide(ctx)
+            }
         }
     }
 }

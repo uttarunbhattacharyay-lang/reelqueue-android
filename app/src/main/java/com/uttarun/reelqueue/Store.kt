@@ -14,6 +14,7 @@ data class Settings(
     val loginSeen: Boolean = false,      // first-run login screen shown
     val brandTags: String = "#sareelove #sareefashion",          // your page's own hashtags, always included (max 2 used)
     val captionIndex: Int = 0,           // rotates through caption styles
+    val quickNotification: Boolean = false, // "Add copied reel" notification
 )
 
 data class Reel(
