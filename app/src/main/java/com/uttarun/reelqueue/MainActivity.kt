@@ -5,6 +5,10 @@ package com.uttarun.reelqueue
 import android.annotation.SuppressLint
 import android.os.Bundle
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
@@ -103,6 +107,10 @@ fun AppRoot() {
 @Composable
 fun LoginScreen(onClose: (String?) -> Unit) {
     val ctx = LocalContext.current
+    var progress by remember { mutableStateOf(0) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var webView by remember { mutableStateOf<WebView?>(null) }
+
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -110,20 +118,45 @@ fun LoginScreen(onClose: (String?) -> Unit) {
                 Text("Needed to download reels. Tap Done when you're in.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            IconButton(onClick = { error = null; webView?.reload() }) { Icon(Icons.Filled.Refresh, "Reload") }
             TextButton(onClick = { onClose(null) }) { Text("Skip") }
             Button(onClick = {
                 onClose(if (Cookies.save(ctx)) "Logged in ✓" else "Not logged in yet — you can log in later in Settings.")
             }) { Text("Done") }
         }
+        if (progress in 1..99) LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth())
+        error?.let {
+            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+        }
         AndroidView(
             factory = { c ->
                 WebView(c).apply {
+                    setBackgroundColor(android.graphics.Color.WHITE)
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    @Suppress("DEPRECATION")
+                    settings.databaseEnabled = true
+                    settings.loadWithOverviewMode = true
+                    settings.useWideViewPort = true
+                    settings.javaScriptCanOpenWindowsAutomatically = true
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                    // Instagram shows a blank page to in-app browsers, so look like regular Chrome
+                    settings.userAgentString = WebSettings.getDefaultUserAgent(c)
+                        .replace("; wv", "")
+                        .replace(Regex("Version/\\d+(\\.\\d+)* "), "")
                     CookieManager.getInstance().setAcceptCookie(true)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                    webViewClient = WebViewClient()
-                    loadUrl("https://www.instagram.com/accounts/login/")
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onProgressChanged(view: WebView, newProgress: Int) { progress = newProgress }
+                    }
+                    webViewClient = object : WebViewClient() {
+                        override fun onReceivedError(view: WebView, request: WebResourceRequest, err: WebResourceError) {
+                            if (request.isForMainFrame) error = "Couldn't load Instagram (${err.description}). Check your internet and tap ↻."
+                        }
+                    }
+                    loadUrl("https://www.instagram.com/accounts/login/?next=%2F")
+                    webView = this
                 }
             },
             modifier = Modifier.weight(1f).fillMaxWidth(),
