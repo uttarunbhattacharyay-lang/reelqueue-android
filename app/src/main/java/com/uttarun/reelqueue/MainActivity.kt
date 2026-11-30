@@ -489,3 +489,11 @@ fun QuickAddSettings() {
         }
     }
 }
+
+@Composable
+fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f).padding(end = 8.dp))
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
