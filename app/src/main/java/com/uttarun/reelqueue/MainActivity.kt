@@ -4,15 +4,17 @@ package com.uttarun.reelqueue
 
 import android.annotation.SuppressLint
 import android.app.TimePickerDialog
+import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Bundle
 import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -24,6 +26,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -36,6 +39,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private val Green = Color(0xFF3ECF8E)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -47,26 +52,25 @@ class MainActivity : ComponentActivity() {
 
 enum class Tab(val label: String, val icon: ImageVector) {
     Queue("Queue", Icons.Filled.Home),
-    Profiles("Profiles", Icons.Filled.Person),
-    Captions("Captions", Icons.Filled.Create),
+    Captions("Hashtags", Icons.Filled.Create),
     Settings("Settings", Icons.Filled.Settings),
 }
 
 private fun fmtTime(ms: Long?): String =
-    if (ms == null) "never" else SimpleDateFormat("d MMM, h:mm a", Locale.getDefault()).format(Date(ms))
+    if (ms == null) "" else SimpleDateFormat("d MMM, h:mm a", Locale.getDefault()).format(Date(ms))
 
 @Composable
 fun AppRoot() {
     var tab by rememberSaveable { mutableStateOf(Tab.Queue) }
-    var openProfile by rememberSaveable { mutableStateOf<Long?>(null) }
     var showLogin by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val toast: (String) -> Unit = { msg -> scope.launch { snackbar.showSnackbar(msg) } }
+    val s = Store.data.settings
 
     if (showLogin) {
         BackHandler { showLogin = false }
-        LoginScreen(onDone = { msg -> showLogin = false; toast(msg) })
+        LoginScreen(onClose = { msg -> showLogin = false; msg?.let(toast) }, toast = toast)
         return
     }
 
@@ -74,34 +78,148 @@ fun AppRoot() {
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
-            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                Tab.entries.forEach { t ->
-                    NavigationBarItem(
-                        selected = tab == t && openProfile == null,
-                        onClick = { tab = t; openProfile = null },
-                        icon = { Icon(t.icon, contentDescription = null) },
-                        label = { Text(t.label) },
-                    )
+            if (Engine.loggedIn(s)) {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                    Tab.entries.forEach { t ->
+                        NavigationBarItem(
+                            selected = tab == t,
+                            onClick = { tab = t },
+                            icon = { Icon(t.icon, contentDescription = null) },
+                            label = { Text(t.label) },
+                        )
+                    }
                 }
             }
         },
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
-            val pid = openProfile
             when {
-                pid != null -> {
-                    BackHandler { openProfile = null }
-                    ProfileDetailScreen(pid, onBack = { openProfile = null }, toast = toast)
-                }
+                !Engine.loggedIn(s) -> SetupScreen(onLogin = { showLogin = true })
                 tab == Tab.Queue -> QueueScreen(toast)
-                tab == Tab.Profiles -> ProfilesScreen(toast, onOpen = { openProfile = it })
                 tab == Tab.Captions -> CaptionsScreen(toast)
                 else -> SettingsScreen(toast, onLogin = { showLogin = true })
             }
-            Jobs.busy?.let {
-                LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter))
+            Jobs.busy?.let { LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter)) }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Setup (first run)
+
+@Composable
+fun SetupScreen(onLogin: () -> Unit) {
+    val s = Store.data.settings
+    var appId by rememberSaveable { mutableStateOf(s.appId) }
+    var secret by rememberSaveable { mutableStateOf(s.appSecret) }
+    var showHelp by rememberSaveable { mutableStateOf(s.appId.isBlank()) }
+
+    LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item { Header("ReelQueue", "Log in once. Then tap Share → ReelQueue on any reel in Instagram and it gets posted for you.") }
+        item {
+            Panel {
+                Text("1 · Your Meta app (one time only)", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Instagram only lets apps post through an official Meta app. You create it once, paste these two values, and never touch it again.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                OutlinedTextField(appId, { appId = it.trim() }, Modifier.fillMaxWidth().padding(top = 10.dp), singleLine = true,
+                    label = { Text("Instagram app ID") })
+                OutlinedTextField(secret, { secret = it.trim() }, Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true,
+                    label = { Text("Instagram app secret") }, visualTransformation = PasswordVisualTransformation())
+                TextButton(onClick = { showHelp = !showHelp }) { Text(if (showHelp) "Hide steps" else "How do I get these?") }
+                if (showHelp) {
+                    Text(
+                        """
+                        1. Instagram → Settings → Account type: switch to a Professional (Creator or Business) account.
+                        2. On a computer, open developers.facebook.com/apps → Create app → choose “Other” → type “Business”.
+                        3. In the app, add the product “Instagram” → “API setup with Instagram business login”.
+                        4. Under “Set up Instagram business login”, open Business login settings and add this redirect URL:
+                           ${InstagramApi.REDIRECT}
+                        5. App roles → Roles → Add people → Instagram Tester → your Instagram username. Then in Instagram: Settings → Website permissions → Apps and websites → Tester invites → Accept.
+                        6. Copy the Instagram app ID and Instagram app secret from that page into the boxes above.
+                        """.trimIndent(),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
         }
+        item {
+            Panel {
+                Text("2 · Log in with Instagram", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Use the account you want to post to. This one login is used for posting and for fetching reels.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                Button(
+                    onClick = {
+                        Store.settings { it.copy(appId = appId, appSecret = secret) }
+                        onLogin()
+                    },
+                    enabled = appId.isNotBlank() && secret.isNotBlank(),
+                    modifier = Modifier.padding(top = 10.dp).fillMaxWidth(),
+                ) { Text("Log in with Instagram") }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Login (Instagram, in-app)
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun LoginScreen(onClose: (String?) -> Unit, toast: (String) -> Unit) {
+    val ctx = LocalContext.current
+    val s = Store.data.settings
+    var handled by remember { mutableStateOf(false) }
+
+    fun handleRedirect(url: String): Boolean {
+        if (!url.startsWith(InstagramApi.REDIRECT)) return false
+        if (handled) return true
+        handled = true
+        val uri = Uri.parse(url)
+        val code = uri.getQueryParameter("code")?.removeSuffix("#_")
+        if (code.isNullOrBlank()) {
+            onClose("Login cancelled: ${uri.getQueryParameter("error_description") ?: "no code returned"}")
+            return true
+        }
+        Cookies.save(ctx)
+        onClose(null)
+        Jobs.run("Logging in", toast) {
+            val updated = InstagramApi.login(Store.data.settings, code)
+            Store.settings { updated }
+            PostScheduler.schedule(ctx)
+            "Logged in as @${updated.igUsername} ✓"
+        }
+        return true
+    }
+
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding()) {
+        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Log in with Instagram", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+            TextButton(onClick = { onClose(null) }) { Text("Cancel") }
+        }
+        AndroidView(
+            factory = { c ->
+                WebView(c).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    CookieManager.getInstance().setAcceptCookie(true)
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                            handleRedirect(request.url.toString())
+
+                        override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                            if (handleRedirect(url)) view.stopLoading() else super.onPageStarted(view, url, favicon)
+                        }
+                    }
+                    loadUrl(InstagramApi.authorizeUrl(s.appId))
+                }
+            },
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        )
     }
 }
 
@@ -112,74 +230,94 @@ fun QueueScreen(toast: (String) -> Unit) {
     val d = Store.data
     val s = d.settings
     val ctx = LocalContext.current
-    val configured = s.accessToken.isNotBlank() && s.igUserId.isNotBlank()
-    val next = Engine.pickNext(d)
     val queue = Engine.queueList(d)
-    val failed = d.reels.filter { it.status == "failed" }.sortedByDescending { it.id }.take(10)
+    val failed = d.reels.filter { it.status == "failed" }.sortedByDescending { it.id }
     val posted = d.reels.filter { it.status == "posted" }.sortedByDescending { it.postedAt ?: 0 }
+    var link by rememberSaveable { mutableStateOf("") }
     var editing by remember { mutableStateOf<Reel?>(null) }
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { Header("Queue", "One reel a day, credited to its creator.") }
-        if (!configured) item { Notice("Connect your Instagram account in Settings to start posting.") }
+        item { Header("Queue", "Posting as @${s.igUsername}") }
+        item {
+            Panel {
+                Text("Mark a reel", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "In Instagram, open a reel → tap Share (paper plane) → ReelQueue. Or paste a link here:",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                    OutlinedTextField(link, { link = it }, Modifier.weight(1f), singleLine = true,
+                        placeholder = { Text("instagram.com/reel/…") })
+                    Spacer(Modifier.width(8.dp))
+                    Button(onClick = {
+                        val l = Engine.extractLink(link)
+                        if (l == null) {
+                            toast("Paste an Instagram reel link.")
+                        } else {
+                            try {
+                                val r = Engine.mark(l)
+                                Work.afterMark(ctx, r.id)
+                                link = ""
+                                toast(if (s.mode == "instant") "Marked ✓ Posting now…" else "Marked ✓")
+                            } catch (e: Exception) {
+                                toast(e.message ?: "Couldn't add that link.")
+                            }
+                        }
+                    }) { Text("Mark") }
+                }
+            }
+        }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Stat("Next post", PostScheduler.nextRunText(s) ?: "Auto-post off", Modifier.weight(1.4f))
+                Stat("Next post", PostScheduler.nextRunText(s), Modifier.weight(1.5f))
                 Stat("Queued", queue.size.toString(), Modifier.weight(1f))
                 Stat("Posted", posted.size.toString(), Modifier.weight(1f))
             }
         }
+        if (s.hashtags.isBlank()) item { Notice("Add your hashtags in the Hashtags tab — they're added to every post.") }
 
         item { SectionTitle("Up next") }
-        item {
-            if (next == null) {
-                EmptyPanel("Nothing to post yet.\nMark a creator in Profiles to get started.")
-            } else {
-                ReelCard(next, d, caption = Engine.buildCaption(d, next), badge = if (next.status == "found") "auto-picked" else "next") {
+        if (queue.isEmpty()) item { EmptyPanel("No reels marked yet.") }
+        itemsIndexed(queue, key = { _, r -> "q${r.id}" }) { i, r ->
+            ReelCard(r, caption = Engine.buildCaption(d, r), badge = "#${i + 1}") {
+                if (i == 0) {
                     Button(
                         onClick = {
                             Jobs.run("Posting", toast) {
-                                if (Engine.postNext(ctx.applicationContext, next.id) != null) "Posted! 🎉" else "Nothing to post."
+                                if (Engine.postNext(ctx.applicationContext, r.id) != null) "Posted! 🎉" else "Nothing to post."
                             }
                         },
-                        enabled = configured && Jobs.busy == null,
+                        enabled = Jobs.busy == null,
                     ) { Text(if (Jobs.busy == "Posting") "Posting…" else "Post now") }
+                    Spacer(Modifier.weight(1f))
                 }
-            }
-        }
-
-        if (queue.isNotEmpty()) {
-            item { SectionTitle("Queue order") }
-            itemsIndexed(queue, key = { _, r -> "q${r.id}" }) { i, r ->
-                ReelCard(r, d, caption = Engine.buildCaption(d, r), badge = "#${i + 1}") {
-                    IconButton(onClick = { Engine.move(r.id, up = true) }) { Icon(Icons.Filled.KeyboardArrowUp, "Move up") }
-                    IconButton(onClick = { Engine.move(r.id, up = false) }) { Icon(Icons.Filled.KeyboardArrowDown, "Move down") }
-                    IconButton(onClick = { editing = r }) { Icon(Icons.Filled.Edit, "Edit caption") }
-                    IconButton(onClick = { Engine.setReel(r.id) { it.copy(status = "found", queuePos = null) } }) {
-                        Icon(Icons.Filled.Close, "Remove from queue")
-                    }
-                }
+                IconButton(onClick = { Engine.move(r.id, up = true) }) { Icon(Icons.Filled.KeyboardArrowUp, "Move up") }
+                IconButton(onClick = { Engine.move(r.id, up = false) }) { Icon(Icons.Filled.KeyboardArrowDown, "Move down") }
+                IconButton(onClick = { editing = r }) { Icon(Icons.Filled.Edit, "Edit caption") }
+                IconButton(onClick = { Engine.remove(r.id) }) { Icon(Icons.Filled.Close, "Remove") }
             }
         }
 
         if (failed.isNotEmpty()) {
-            item { SectionTitle("Failed") }
+            item { SectionTitle("Didn't post") }
             items(failed, key = { "f${it.id}" }) { r ->
-                ReelCard(r, d) {
-                    TextButton(onClick = { Engine.setReel(r.id) { it.copy(status = "skipped", error = null) } }) { Text("Skip") }
-                    OutlinedButton(onClick = { Engine.queue(r.id) }) { Text("Retry") }
+                ReelCard(r) {
+                    TextButton(onClick = { Engine.remove(r.id) }) { Text("Remove") }
+                    OutlinedButton(onClick = { Engine.requeue(r.id) }) { Text("Try again") }
                 }
             }
         }
 
-        item { SectionTitle("Recently posted") }
-        item {
-            Panel {
-                if (posted.isEmpty()) Text("Nothing posted yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                posted.take(10).forEach { r ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("@" + (d.profiles.firstOrNull { it.id == r.profileId }?.username ?: "?"))
-                        Text(fmtTime(r.postedAt), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        if (posted.isNotEmpty()) {
+            item { SectionTitle("Posted") }
+            item {
+                Panel {
+                    posted.take(15).forEach { r ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(r.creator?.let { "@$it" } ?: "reel")
+                            Text(fmtTime(r.postedAt), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
             }
@@ -192,15 +330,13 @@ fun QueueScreen(toast: (String) -> Unit) {
                 d.log.take(15).forEach { l ->
                     val c = when (l.level) {
                         "error" -> MaterialTheme.colorScheme.error
-                        "success" -> androidx.compose.ui.graphics.Color(0xFF3ECF8E)
+                        "success" -> Green
                         "warn" -> Orange
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
                     Text(
                         SimpleDateFormat("d MMM HH:mm", Locale.getDefault()).format(Date(l.at)) + " · " + l.message,
-                        color = c,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(vertical = 2.dp),
+                        color = c, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 2.dp),
                     )
                 }
             }
@@ -215,9 +351,10 @@ fun QueueScreen(toast: (String) -> Unit) {
             text = {
                 Column {
                     OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth().heightIn(min = 140.dp),
-                        placeholder = { Text("Leave empty to use your caption templates") })
-                    Text("Placeholders: {handle} {username} {name} {link}", style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+                        placeholder = { Text("Leave empty to use your caption list") })
+                    Text("Use {handle} for the creator's @. Your hashtags are added automatically.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp))
                 }
             },
             confirmButton = {
@@ -231,259 +368,66 @@ fun QueueScreen(toast: (String) -> Unit) {
     }
 }
 
-// ---------------------------------------------------------------- Profiles
-
-@Composable
-fun ProfilesScreen(toast: (String) -> Unit, onOpen: (Long) -> Unit) {
-    val d = Store.data
-    var single by rememberSaveable { mutableStateOf(false) }
-    var link by rememberSaveable { mutableStateOf("") }
-    var username by rememberSaveable { mutableStateOf("") }
-    var note by rememberSaveable { mutableStateOf("") }
-    var confirmed by rememberSaveable { mutableStateOf(false) }
-
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { Header("Profiles", "Mark a creator's whole profile, or just one reel or post they said yes to.") }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = !single, onClick = { single = false }, label = { Text("Whole profile") })
-                FilterChip(selected = single, onClick = { single = true }, label = { Text("Single reel or post") })
-            }
-        }
-        item {
-            Panel {
-                if (single) {
-                    OutlinedTextField(link, { link = it }, Modifier.fillMaxWidth(), singleLine = true,
-                        label = { Text("Reel or post link") }, placeholder = { Text("instagram.com/reel/… or /p/…") })
-                    OutlinedTextField(username, { username = it }, Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true,
-                        label = { Text("Creator's username") }, placeholder = { Text("@creator") })
-                } else {
-                    OutlinedTextField(username, { username = it }, Modifier.fillMaxWidth(), singleLine = true,
-                        label = { Text("Username or profile link") }, placeholder = { Text("@creator") })
-                }
-                OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true,
-                    label = { Text("Permission note") }, placeholder = { Text("Said yes in DM, 26 Nov") })
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp).clickable { confirmed = !confirmed }) {
-                    Checkbox(confirmed, { confirmed = it })
-                    Text(
-                        if (single) "This creator has given me permission to repost this with credit"
-                        else "This creator has given me permission to repost their reels with credit",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                Button(
-                    onClick = {
-                        if (!confirmed) {
-                            toast("Tick the box confirming you have this creator's permission.")
-                            return@Button
-                        }
-                        if (single) {
-                            try {
-                                val (pid, _) = Engine.markItem(link, username, note.trim())
-                                link = ""; username = ""; note = ""; confirmed = false
-                                Jobs.run("Checking post", toast) {
-                                    try { Engine.refreshProfile(pid) } catch (e: Exception) { }
-                                    "Added to queue ✓"
-                                }
-                            } catch (e: Exception) {
-                                toast(e.message ?: "Couldn't add that link.")
-                            }
-                        } else {
-                            val u = Engine.normalizeUsername(username)
-                            if (u.isBlank()) {
-                                toast("Enter a username.")
-                                return@Button
-                            }
-                            val existing = d.profiles.firstOrNull { it.username == u }
-                            val id = Engine.addProfile(u, note.trim())
-                            if (existing?.itemsOnly == true) Engine.updateProfile(id) { it.copy(itemsOnly = false) }
-                            username = ""; note = ""; confirmed = false
-                            Jobs.run("Fetching reels", toast) {
-                                try {
-                                    Engine.refreshProfile(id)
-                                    "Marked @$u ✓"
-                                } catch (e: Exception) {
-                                    "Marked @$u, but couldn't fetch reels (${e.message}). You can paste reel links on their page."
-                                }
-                            }
-                        }
-                    },
-                    modifier = Modifier.padding(top = 8.dp),
-                ) { Text(if (single) "Add to queue" else "Mark profile") }
-            }
-        }
-        item { SectionTitle("Marked (${d.profiles.size})") }
-        if (d.profiles.isEmpty()) item { EmptyPanel("No profiles marked yet.") }
-        items(d.profiles.sortedByDescending { it.addedAt }, key = { it.id }) { p ->
-            val mine = d.reels.filter { it.profileId == p.id }
-            Panel(Modifier.clickable { onOpen(p.id) }) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("@${p.username}", fontWeight = FontWeight.SemiBold)
-                    p.displayName?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
-                    if (!p.active) Pill("paused")
-                    if (p.itemsOnly) Pill("selected posts")
-                }
-                Text(
-                    listOfNotNull(
-                        p.followers?.let { "%,d followers".format(it) },
-                        "${mine.count { it.status == "found" }} ready",
-                        "${mine.count { it.status == "queued" }} queued",
-                        "${mine.count { it.status == "posted" }} posted",
-                    ).joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (p.permissionNote.isNotBlank()) {
-                    Text("✓ ${p.permissionNote}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun ProfileDetailScreen(pid: Long, onBack: () -> Unit, toast: (String) -> Unit) {
-    val d = Store.data
-    val p = d.profiles.firstOrNull { it.id == pid }
-    if (p == null) {
-        LaunchedEffect(Unit) { onBack() }
-        return
-    }
-    var show by rememberSaveable { mutableStateOf("found") }
-    var note by remember(pid) { mutableStateOf(p.permissionNote) }
-    var url by remember { mutableStateOf("") }
-    var confirmRemove by remember { mutableStateOf(false) }
-    val reels = d.reels.filter { it.profileId == pid && it.status == show }.sortedByDescending { Engine.score(it) }
-
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "Back") }
-                Header("@${p.username}", listOfNotNull(
-                    p.followers?.let { "%,d followers".format(it) },
-                    "refreshed ${fmtTime(p.lastRefreshed)}",
-                ).joinToString(" · "))
-            }
-        }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { Jobs.run("Refreshing", toast) { Engine.refreshProfile(pid); "Reels refreshed." } }) {
-                    Icon(Icons.Filled.Refresh, null); Spacer(Modifier.width(6.dp)); Text("Refresh")
-                }
-                OutlinedButton(onClick = { Engine.updateProfile(pid) { it.copy(active = !it.active) } }) {
-                    Text(if (p.active) "Pause" else "Resume")
-                }
-                TextButton(onClick = { confirmRemove = true }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
-            }
-        }
-        if (p.itemsOnly) {
-            item {
-                Panel {
-                    Text(
-                        "Only the reels and posts you marked are used for this creator. Auto-pick never chooses from their profile.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedButton(
-                        onClick = {
-                            Engine.updateProfile(pid) { it.copy(itemsOnly = false) }
-                            Jobs.run("Fetching reels", toast) { Engine.refreshProfile(pid); "Whole profile approved ✓" }
-                        },
-                        modifier = Modifier.padding(top = 8.dp),
-                    ) { Text("They approved their whole profile") }
-                }
-            }
-        }
-        item {
-            Panel {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(note, { note = it }, Modifier.weight(1f), singleLine = true, label = { Text("Permission note") })
-                    TextButton(onClick = { Engine.updateProfile(pid) { it.copy(permissionNote = note.trim()) }; toast("Note saved.") }) { Text("Save") }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
-                    OutlinedTextField(url, { url = it }, Modifier.weight(1f), singleLine = true,
-                        label = { Text("Add a reel or post by link") }, placeholder = { Text("instagram.com/reel/… or /p/…") })
-                    TextButton(onClick = {
-                        try { Engine.addReelUrl(pid, url); url = ""; toast("Added — tap Queue to schedule it.") } catch (e: Exception) { toast(e.message ?: "Invalid link") }
-                    }) { Text("Add") }
-                }
-            }
-        }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
-                listOf("found" to "Ready", "queued" to "Queued", "posted" to "Posted", "skipped" to "Skipped", "failed" to "Failed").forEach { (k, label) ->
-                    FilterChip(selected = show == k, onClick = { show = k }, label = { Text(label) })
-                }
-            }
-        }
-        if (reels.isEmpty()) item { EmptyPanel("No reels here.") }
-        items(reels, key = { it.id }) { r ->
-            ReelCard(r, d) {
-                when (r.status) {
-                    "found", "failed" -> {
-                        TextButton(onClick = { Engine.setReel(r.id) { it.copy(status = "skipped", queuePos = null) } }) { Text("Skip") }
-                        Button(onClick = { Engine.queue(r.id); toast("Added to queue.") }) { Text("Queue") }
-                    }
-                    "queued" -> OutlinedButton(onClick = { Engine.setReel(r.id) { it.copy(status = "found", queuePos = null) } }) { Text("Unqueue") }
-                    "skipped" -> OutlinedButton(onClick = { Engine.setReel(r.id) { it.copy(status = "found", error = null) } }) { Text("Restore") }
-                }
-            }
-        }
-    }
-
-    if (confirmRemove) {
-        AlertDialog(
-            onDismissRequest = { confirmRemove = false },
-            title = { Text("Remove @${p.username}?") },
-            text = { Text("Their reels will be removed from ReelQueue too. Nothing on Instagram is affected.") },
-            confirmButton = { Button(onClick = { confirmRemove = false; Engine.removeProfile(pid); onBack() }) { Text("Remove") } },
-            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } },
-        )
-    }
-}
-
-// ---------------------------------------------------------------- Captions
+// ---------------------------------------------------------------- Hashtags & captions
 
 @Composable
 fun CaptionsScreen(toast: (String) -> Unit) {
     val d = Store.data
     val s = d.settings
+    var hashtags by remember { mutableStateOf(s.hashtags) }
     var newText by rememberSaveable { mutableStateOf("") }
     val active = d.captions.filter { it.active }
     val nextId = if (active.isEmpty() || s.captionMode != "rotate") null else active[Math.floorMod(s.captionIndex, active.size)].id
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item { Header("Hashtags & captions", "Added to every post. The creator is always credited.") }
         item {
-            Header("Captions", if (s.captionMode == "rotate") "Used one by one, in order." else "Picked at random.")
+            Panel {
+                Text("Hashtags", fontWeight = FontWeight.SemiBold)
+                OutlinedTextField(hashtags, { hashtags = it }, Modifier.fillMaxWidth().heightIn(min = 90.dp).padding(top = 8.dp),
+                    placeholder = { Text("#shoutout #reels #explore") })
+                Button(
+                    onClick = { Store.settings { it.copy(hashtags = hashtags.trim()) }; toast("Hashtags saved.") },
+                    enabled = hashtags.trim() != s.hashtags,
+                    modifier = Modifier.padding(top = 8.dp),
+                ) { Text("Save hashtags") }
+            }
         }
         item {
-            Text(
-                "Placeholders: {handle} → @creator, {username}, {name}, {link}. If a caption doesn't mention the creator, “🎥 @creator” is added automatically.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                Text("Captions", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                FilterChip(selected = s.captionMode == "rotate", onClick = { Store.settings { it.copy(captionMode = "rotate") } }, label = { Text("One by one") })
+                Spacer(Modifier.width(6.dp))
+                FilterChip(selected = s.captionMode == "random", onClick = { Store.settings { it.copy(captionMode = "random") } }, label = { Text("Random") })
+            }
+        }
+        item {
+            Text("Use {handle} where the creator's @ should go. If you leave it out, “🎥 @creator” is added.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         item {
             Panel {
-                OutlinedTextField(newText, { newText = it }, Modifier.fillMaxWidth().heightIn(min = 110.dp),
+                OutlinedTextField(newText, { newText = it }, Modifier.fillMaxWidth().heightIn(min = 100.dp),
                     label = { Text("New caption") }, placeholder = { Text("Obsessed with this one 😍\n\n🎥 by {handle}") })
                 Button(
                     onClick = {
-                        if (newText.isBlank()) return@Button
                         val t = newText.trim()
-                        Store.update { it.copy(captions = it.captions + Caption(Store.newId(), t)) }
-                        newText = ""
-                        toast("Caption added.")
+                        if (t.isNotEmpty()) {
+                            Store.update { it.copy(captions = it.captions + Caption(Store.newId(), t)) }
+                            newText = ""
+                            toast("Caption added.")
+                        }
                     },
                     modifier = Modifier.padding(top = 8.dp),
                 ) { Text("Add caption") }
             }
         }
-        item { SectionTitle("Your captions (${d.captions.size})") }
         itemsIndexed(d.captions, key = { _, c -> c.id }) { i, c ->
             var text by remember(c.id, c.text) { mutableStateOf(c.text) }
             Panel {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Pill("#${i + 1}")
-                    if (c.id == nextId) Pill("used next", androidx.compose.ui.graphics.Color(0xFF3ECF8E))
+                    if (c.id == nextId) Pill("used next", Green)
                     Spacer(Modifier.weight(1f))
                     Switch(checked = c.active, onCheckedChange = { on ->
                         Store.update { d2 -> d2.copy(captions = d2.captions.map { if (it.id == c.id) it.copy(active = on) else it }) }
@@ -512,116 +456,63 @@ fun CaptionsScreen(toast: (String) -> Unit) {
 fun SettingsScreen(toast: (String) -> Unit, onLogin: () -> Unit) {
     val ctx = LocalContext.current
     val s = Store.data.settings
-    var token by remember { mutableStateOf(s.accessToken) }
-    var userId by remember { mutableStateOf(s.igUserId) }
-    var version by remember { mutableStateOf(s.apiVersion) }
-    var hashtags by remember { mutableStateOf(s.hashtags) }
-    var accounts by remember { mutableStateOf<List<InstagramApi.LinkedAccount>>(emptyList()) }
-    val loggedIn = remember(Jobs.busy) { Cookies.loggedIn(ctx) }
 
     fun setS(change: (Settings) -> Settings) {
-        Store.update { it.copy(settings = change(it.settings)) }
+        Store.settings(change)
         PostScheduler.schedule(ctx, ExistingWorkPolicy.REPLACE)
     }
 
-    fun saveConnection() = setS {
-        it.copy(accessToken = token.trim(), igUserId = userId.trim(), apiVersion = version.trim().ifBlank { "v23.0" })
-    }
-
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { Header("Settings", "Everything is stored only on this phone.") }
+        item { Header("Settings") }
 
-        item { SectionTitle("Instagram connection") }
+        item { SectionTitle("When to post") }
         item {
             Panel {
-                OutlinedTextField(token, { token = it }, Modifier.fillMaxWidth(), singleLine = true,
-                    label = { Text("Long-lived access token") }, visualTransformation = PasswordVisualTransformation())
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-                    OutlinedTextField(userId, { userId = it }, Modifier.weight(1.6f), singleLine = true, label = { Text("Instagram user id") })
-                    OutlinedTextField(version, { version = it }, Modifier.weight(1f), singleLine = true, label = { Text("API version") })
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = s.mode == "daily", onClick = { setS { it.copy(mode = "daily") } }, label = { Text("Once a day") })
+                    FilterChip(selected = s.mode == "instant", onClick = { setS { it.copy(mode = "instant") } }, label = { Text("Right after I mark") })
                 }
-                Text("Don't know your user id? Paste the token, leave the id empty, and tap Test — your linked accounts will appear.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-                    Button(onClick = { saveConnection(); toast("Saved.") }) { Text("Save") }
-                    OutlinedButton(onClick = {
-                        saveConnection()
-                        Jobs.run("Testing", toast) {
-                            val cur = Store.data.settings
-                            if (cur.igUserId.isBlank()) {
-                                accounts = InstagramApi.findAccounts(cur)
-                                if (accounts.isEmpty()) "Token works, but no Facebook Pages were found." else "Tap your page below to use it."
-                            } else {
-                                "Connected as @${InstagramApi.whoami(cur)} ✓"
-                            }
-                        }
-                    }) { Text("Test connection") }
-                }
-                accounts.forEach { a ->
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = 8.dp).clickable(enabled = a.igId != null) {
-                            userId = a.igId ?: ""
-                            saveConnection()
-                            accounts = emptyList()
-                            toast("Using @${a.igUsername}.")
-                        },
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(a.pageName + (a.igUsername?.let { " → @$it" } ?: ""))
-                        Text(a.igId ?: "no Instagram linked", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                if (s.mode == "daily") {
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Post one reel every day at", Modifier.weight(1f))
+                        OutlinedButton(onClick = {
+                            TimePickerDialog(ctx, { _, h, m -> setS { it.copy(postHour = h, postMinute = m) } }, s.postHour, s.postMinute, false).show()
+                        }) { Text(PostScheduler.timeText(s)) }
                     }
-                }
-            }
-        }
-
-        item { SectionTitle("Posting") }
-        item {
-            Panel {
-                ToggleRow("Post automatically once a day", s.autopost) { on -> setS { it.copy(autopost = on) } }
-                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Time", Modifier.weight(1f))
-                    OutlinedButton(onClick = {
-                        TimePickerDialog(ctx, { _, h, m -> setS { it.copy(postHour = h, postMinute = m) } }, s.postHour, s.postMinute, false).show()
-                    }) { Text(PostScheduler.timeText(s)) }
-                }
-                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Caption order", Modifier.weight(1f))
-                    FilterChip(selected = s.captionMode == "rotate", onClick = { setS { it.copy(captionMode = "rotate") } }, label = { Text("One by one") })
-                    Spacer(Modifier.width(6.dp))
-                    FilterChip(selected = s.captionMode == "random", onClick = { setS { it.copy(captionMode = "random") } }, label = { Text("Random") })
-                }
-                ToggleRow("When the queue is empty, pick the best unposted reel automatically", s.autoPick) { on -> setS { it.copy(autoPick = on) } }
-                if (s.autoPick) {
-                    ToggleRow("…and photo / carousel posts too", s.autoPickPosts) { on -> setS { it.copy(autoPickPosts = on) } }
+                } else {
+                    Text("Each reel is posted as soon as you share it to ReelQueue.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 8.dp))
                 }
                 ToggleRow("Send the creator a Collab invite", s.addCollaborator) { on -> setS { it.copy(addCollaborator = on) } }
-                ToggleRow("Also show reels in the main feed grid", s.shareToFeed) { on -> setS { it.copy(shareToFeed = on) } }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
-                    OutlinedTextField(hashtags, { hashtags = it }, Modifier.weight(1f), singleLine = true,
-                        label = { Text("Hashtags on every post") }, placeholder = { Text("#shoutout #reels") })
-                    TextButton(onClick = { setS { it.copy(hashtags = hashtags.trim()) }; toast("Saved.") }) { Text("Save") }
+                ToggleRow("Also show reels in my profile grid", s.shareToFeed) { on -> setS { it.copy(shareToFeed = on) } }
+            }
+        }
+
+        item { SectionTitle("Account") }
+        item {
+            Panel {
+                Text("Logged in as @${s.igUsername}", color = Green)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+                    OutlinedButton(onClick = onLogin) { Text("Log in again") }
+                    TextButton(onClick = {
+                        Cookies.clear(ctx)
+                        setS { it.copy(accessToken = "", igUserId = "", igUsername = "", tokenTime = 0) }
+                        toast("Logged out.")
+                    }) { Text("Log out", color = MaterialTheme.colorScheme.error) }
                 }
             }
         }
 
-        item { SectionTitle("Downloading") }
+        item { SectionTitle("Seal engine") }
         item {
             Panel {
-                Text(
-                    if (loggedIn) "Download account connected ✓" else "Instagram needs a logged-in account to download reels. Use a spare account — not your shoutout page.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (loggedIn) androidx.compose.ui.graphics.Color(0xFF3ECF8E) else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-                    Button(onClick = onLogin) { Text(if (loggedIn) "Log in again" else "Log in") }
-                    if (loggedIn) TextButton(onClick = { Cookies.clear(ctx); toast("Logged out.") }) { Text("Log out") }
-                }
-                OutlinedButton(
-                    onClick = { Jobs.run("Updating download engine", toast) { Downloader.updateEngine(ctx) } },
-                    modifier = Modifier.padding(top = 8.dp),
-                ) { Text("Update download engine") }
-                Text("Run this if downloads start failing — Instagram changes often.",
+                Text("ReelQueue fetches reels with Seal's engine (yt-dlp). If fetching starts failing, update it.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedButton(
+                    onClick = { Jobs.run("Updating Seal engine", toast) { SealEngine.update(ctx) } },
+                    modifier = Modifier.padding(top = 8.dp),
+                ) { Text("Update Seal engine") }
             }
         }
         item { Spacer(Modifier.height(24.dp)) }
@@ -633,36 +524,5 @@ fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f).padding(end = 8.dp))
         Switch(checked = checked, onCheckedChange = onChange)
-    }
-}
-
-// ---------------------------------------------------------------- Download login
-
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-fun LoginScreen(onDone: (String) -> Unit) {
-    val ctx = LocalContext.current
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding()) {
-        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Log in with a spare account", fontWeight = FontWeight.SemiBold)
-                Text("Then tap Done", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            TextButton(onClick = { onDone("Cancelled.") }) { Text("Cancel") }
-            Button(onClick = { onDone(Cookies.save(ctx)) }) { Text("Done") }
-        }
-        AndroidView(
-            factory = { c ->
-                WebView(c).apply {
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    CookieManager.getInstance().setAcceptCookie(true)
-                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                    webViewClient = WebViewClient()
-                    loadUrl("https://www.instagram.com/accounts/login/")
-                }
-            },
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-        )
     }
 }

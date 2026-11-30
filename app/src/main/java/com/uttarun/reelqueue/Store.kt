@@ -11,14 +11,19 @@ import java.util.concurrent.atomic.AtomicLong
 // Every field has a default so Gson can build objects safely.
 
 data class Settings(
+    // One-time Meta app details (needed for "Log in with Instagram")
+    val appId: String = "",
+    val appSecret: String = "",
+    // Filled in by logging in
     val accessToken: String = "",
+    val tokenTime: Long = 0,
     val igUserId: String = "",
+    val igUsername: String = "",
     val apiVersion: String = "v23.0",
+    // Posting
+    val mode: String = "daily", // daily | instant
     val postHour: Int = 19,
     val postMinute: Int = 0,
-    val autopost: Boolean = false,
-    val autoPick: Boolean = true,
-    val autoPickPosts: Boolean = false, // let auto-pick choose photo/carousel posts too
     val captionMode: String = "rotate", // rotate | random
     val captionIndex: Int = 0,
     val addCollaborator: Boolean = false,
@@ -26,35 +31,19 @@ data class Settings(
     val hashtags: String = "",
 )
 
-data class Profile(
-    val id: Long = 0,
-    val username: String = "",
-    val displayName: String? = null,
-    val permissionNote: String = "",
-    val followers: Int? = null,
-    val addedAt: Long = 0,
-    val lastRefreshed: Long? = null,
-    val active: Boolean = true,
-    val itemsOnly: Boolean = false, // creator approved specific reels/posts, not their whole profile
-)
-
 data class Reel(
     val id: Long = 0,
-    val profileId: Long = 0,
-    val mediaId: String? = null,
     val permalink: String = "",
-    val likeCount: Int = 0,
-    val commentsCount: Int = 0,
-    val postedOn: String? = null,
-    val originalCaption: String? = null,
+    val creator: String? = null,
     val thumbnailUrl: String? = null,
-    val status: String = "found", // found | queued | posted | failed | skipped
-    val queuePos: Int? = null,
+    val originalCaption: String? = null,
+    val status: String = "queued", // queued | posted | failed
+    val queuePos: Int = 0,
     val captionOverride: String? = null,
     val postedMediaId: String? = null,
     val postedAt: Long? = null,
     val error: String? = null,
-    val kind: String = "reel", // reel | image | carousel | post (post = not identified yet)
+    val addedAt: Long = 0,
 )
 
 data class Caption(val id: Long = 0, val text: String = "", val active: Boolean = true)
@@ -69,7 +58,6 @@ val DEFAULT_CAPTIONS = listOf(
 
 data class Data(
     val settings: Settings = Settings(),
-    val profiles: List<Profile> = emptyList(),
     val reels: List<Reel> = emptyList(),
     val captions: List<Caption> = DEFAULT_CAPTIONS,
     val log: List<LogEntry> = emptyList(),
@@ -88,7 +76,7 @@ object Store {
     fun init(ctx: Context) {
         synchronized(lock) {
             if (file != null) return
-            val f = File(ctx.filesDir, "store.json")
+            val f = File(ctx.filesDir, "reelqueue.json")
             if (f.exists()) {
                 runCatching { gson.fromJson(f.readText(), Data::class.java) }
                     .getOrNull()?.let { data = it }
@@ -103,11 +91,13 @@ object Store {
         synchronized(lock) {
             data = change(data)
             val f = file ?: return
-            val tmp = File(f.parentFile, "store.json.tmp")
+            val tmp = File(f.parentFile, "reelqueue.json.tmp")
             tmp.writeText(gson.toJson(data))
             tmp.renameTo(f)
         }
     }
+
+    fun settings(change: (Settings) -> Settings) = update { it.copy(settings = change(it.settings)) }
 
     fun log(level: String, message: String) = update {
         it.copy(log = (listOf(LogEntry(System.currentTimeMillis(), level, message)) + it.log).take(60))

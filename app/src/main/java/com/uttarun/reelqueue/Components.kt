@@ -108,12 +108,10 @@ fun EmptyPanel(text: String) {
 @Composable
 fun ReelCard(
     r: Reel,
-    d: Data,
     caption: String? = null,
     badge: String? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
-    val p = d.profiles.firstOrNull { it.id == r.profileId }
     val uri = LocalUriHandler.current
     Panel {
         Row(verticalAlignment = Alignment.Top) {
@@ -130,14 +128,8 @@ fun ReelCard(
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     badge?.let { Pill(it) }
-                    Text("@${p?.username ?: "?"}", fontWeight = FontWeight.SemiBold)
-                    Engine.kindLabel(r.kind)?.let { Pill(it, Orange) }
+                    Text(r.creator?.let { "@$it" } ?: "Getting details…", fontWeight = FontWeight.SemiBold)
                 }
-                Text(
-                    "♥ ${r.likeCount}   💬 ${r.commentsCount}" + (r.postedOn?.let { "   · ${it.take(10)}" } ?: ""),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 Text(
                     r.permalink,
                     style = MaterialTheme.typography.bodySmall,
