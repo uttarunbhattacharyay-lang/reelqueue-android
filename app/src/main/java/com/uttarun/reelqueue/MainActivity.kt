@@ -11,6 +11,8 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -110,6 +112,7 @@ fun LoginScreen(onClose: (String?) -> Unit) {
     var progress by remember { mutableStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
     var webView by remember { mutableStateOf<WebView?>(null) }
+    var closed by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -145,12 +148,24 @@ fun LoginScreen(onClose: (String?) -> Unit) {
                     settings.userAgentString = WebSettings.getDefaultUserAgent(c)
                         .replace("; wv", "")
                         .replace(Regex("Version/\\d+(\\.\\d+)* "), "")
+                    // Don't announce the app's name on every request (Instagram blocks logins from apps)
+                    if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                        WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
+                    }
                     CookieManager.getInstance().setAcceptCookie(true)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                     webChromeClient = object : WebChromeClient() {
                         override fun onProgressChanged(view: WebView, newProgress: Int) { progress = newProgress }
                     }
                     webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView, url: String) {
+                            // Close automatically as soon as you're logged in
+                            if (!closed && Cookies.save(ctx)) {
+                                closed = true
+                                onClose("Logged in ✓")
+                            }
+                        }
+
                         override fun onReceivedError(view: WebView, request: WebResourceRequest, err: WebResourceError) {
                             if (request.isForMainFrame) error = "Couldn't load Instagram (${err.description}). Check your internet and tap ↻."
                         }
