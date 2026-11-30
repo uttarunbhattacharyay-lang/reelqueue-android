@@ -25,3 +25,7 @@ Videos are saved to your gallery in **Movies › ReelQueue**.
   - `{topic}`: keywords from their caption
 
 Instagram allows 5 hashtags per reel, and the app warns you if you go over.
+
+## Updates
+
+ReelQueue checks for new versions when it opens. Tap **Update** and then **Install**. You can also check manually under Settings › App updates.

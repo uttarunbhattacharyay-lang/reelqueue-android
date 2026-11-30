@@ -65,6 +65,7 @@ fun AppRoot() {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val toast: (String) -> Unit = { msg -> scope.launch { snackbar.showSnackbar(msg) } }
+    LaunchedEffect(Unit) { runCatching { Updater.check() } }
 
     if (showLogin || !Store.data.settings.loginSeen) {
         BackHandler(enabled = showLogin) { showLogin = false }
@@ -195,6 +196,7 @@ fun ReelsScreen(toast: (String) -> Unit) {
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Header("Reels", "${ready.size} ready to post · ${downloading.size} downloading") }
+        Updater.available?.let { u -> item { UpdateBanner(u, toast) } }
         item {
             Panel {
                 Text("Mark a reel", fontWeight = FontWeight.SemiBold)
@@ -449,6 +451,41 @@ fun SettingsScreen(toast: (String) -> Unit, onLogin: () -> Unit) {
                 ) { Text("Update Seal engine") }
             }
         }
+        item { SectionTitle("App updates") }
+        item {
+            Panel {
+                Text("You're on version 3.${Updater.currentBuild}", style = MaterialTheme.typography.bodyMedium)
+                val u = Updater.available
+                if (u != null) {
+                    UpdateBanner(u, toast)
+                } else {
+                    OutlinedButton(
+                        onClick = { Jobs.run("Checking for updates", toast) { if (Updater.check() == null) "You're up to date ✓" else "Update available!" } },
+                        modifier = Modifier.padding(top = 8.dp),
+                    ) { Text("Check for updates") }
+                }
+            }
+        }
         item { Spacer(Modifier.height(24.dp)) }
+    }
+}
+
+@Composable
+fun UpdateBanner(u: Updater.Update, toast: (String) -> Unit) {
+    val ctx = LocalContext.current
+    val p = Updater.progress
+    Panel {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("New version available ✨", fontWeight = FontWeight.SemiBold, color = Pink)
+                Text("Version 3.${u.build} · ${u.sizeMb} MB", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Button(
+                onClick = { Jobs.run("Downloading update", toast) { Updater.install(ctx, u) } },
+                enabled = p == null,
+            ) { Text(if (p != null) "$p%" else "Update") }
+        }
+        if (p != null) LinearProgressIndicator(progress = { p / 100f }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
     }
 }

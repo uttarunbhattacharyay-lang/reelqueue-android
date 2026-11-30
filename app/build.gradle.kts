@@ -4,6 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val runNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "0").toInt()
+
 android {
     namespace = "com.uttarun.reelqueue"
     compileSdk = 35
@@ -12,14 +14,15 @@ android {
         applicationId = "com.uttarun.reelqueue"
         minSdk = 29
         targetSdk = 34
-        versionCode = 3
-        versionName = "3.0"
+        versionCode = 100 + runNumber
+        versionName = "3.$runNumber"
+        buildConfigField("int", "BUILD_NUMBER", runNumber.toString())
     }
 
     // Fixed key so every new build installs over the previous one
     signingConfigs {
         create("app") {
-            storeFile = file("reelqueue.keystore")
+            storeFile = file(System.getenv("KEYSTORE_FILE") ?: "reelqueue.keystore")
             storePassword = "reelqueue"
             keyAlias = "reelqueue"
             keyPassword = "reelqueue"
@@ -54,6 +57,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     packaging {
         // youtubedl-android runs bundled binaries, which must be extracted
