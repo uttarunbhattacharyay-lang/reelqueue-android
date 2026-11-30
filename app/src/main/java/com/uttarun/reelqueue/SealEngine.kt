@@ -117,6 +117,15 @@ object Cookies {
         return true
     }
 
+    /** Backup login: paste the "sessionid" cookie copied from a computer's browser. */
+    fun saveSessionId(ctx: Context, raw: String): Boolean {
+        val id = raw.trim().removePrefix("sessionid=").trim().trim('"', ';')
+        if (id.length < 20) return false
+        val expiry = System.currentTimeMillis() / 1000 + 365L * 24 * 3600
+        file(ctx).writeText("# Netscape HTTP Cookie File\n.instagram.com\tTRUE\t/\tTRUE\t$expiry\tsessionid\t$id\n")
+        return true
+    }
+
     fun clear(ctx: Context) {
         file(ctx).delete()
         CookieManager.getInstance().removeAllCookies(null)

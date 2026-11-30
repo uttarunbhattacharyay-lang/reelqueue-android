@@ -47,6 +47,11 @@ class MainActivity : ComponentActivity() {
         Store.init(this)
         setContent { ReelQueueTheme { AppRoot() } }
     }
+
+    override fun onResume() {
+        super.onResume()
+        LoginState.refresh(this)
+    }
 }
 
 enum class Tab(val label: String, val icon: ImageVector) {
@@ -61,21 +66,13 @@ private fun fmtTime(ms: Long?): String =
 @Composable
 fun AppRoot() {
     var tab by rememberSaveable { mutableStateOf(Tab.Reels) }
-    var showLogin by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val toast: (String) -> Unit = { msg -> scope.launch { snackbar.showSnackbar(msg) } }
     LaunchedEffect(Unit) { runCatching { Updater.check() } }
 
-    if (showLogin || !Store.data.settings.loginSeen) {
-        BackHandler(enabled = showLogin) { showLogin = false }
-        LoginScreen(onClose = { msg ->
-            showLogin = false
-            Store.settings { it.copy(loginSeen = true) }
-            msg?.let(toast)
-        })
-        return
-    }
+    val ctx = LocalContext.current
+    LaunchedEffect(Unit) { LoginState.refresh(ctx) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -97,7 +94,7 @@ fun AppRoot() {
             when (tab) {
                 Tab.Reels -> ReelsScreen(toast)
                 Tab.Captions -> CaptionsScreen(toast)
-                Tab.Settings -> SettingsScreen(toast, onLogin = { showLogin = true })
+                Tab.Settings -> SettingsScreen(toast)
             }
             Jobs.busy?.let { LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter)) }
         }
@@ -105,80 +102,6 @@ fun AppRoot() {
 }
 
 // ---------------------------------------------------------------- Instagram login (for downloading)
-
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-fun LoginScreen(onClose: (String?) -> Unit) {
-    val ctx = LocalContext.current
-    var progress by remember { mutableStateOf(0) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var webView by remember { mutableStateOf<WebView?>(null) }
-    var closed by remember { mutableStateOf(false) }
-
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding()) {
-        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Log in to Instagram", fontWeight = FontWeight.SemiBold)
-                Text("Needed to download reels. Tap Done when you're in.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            IconButton(onClick = { error = null; webView?.reload() }) { Icon(Icons.Filled.Refresh, "Reload") }
-            TextButton(onClick = { onClose(null) }) { Text("Skip") }
-            Button(onClick = {
-                onClose(if (Cookies.save(ctx)) "Logged in ✓" else "Not logged in yet — you can log in later in Settings.")
-            }) { Text("Done") }
-        }
-        if (progress in 1..99) LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth())
-        error?.let {
-            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
-        }
-        AndroidView(
-            factory = { c ->
-                WebView(c).apply {
-                    setBackgroundColor(android.graphics.Color.WHITE)
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    @Suppress("DEPRECATION")
-                    settings.databaseEnabled = true
-                    settings.loadWithOverviewMode = true
-                    settings.useWideViewPort = true
-                    settings.javaScriptCanOpenWindowsAutomatically = true
-                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                    // Instagram shows a blank page to in-app browsers, so look like regular Chrome
-                    settings.userAgentString = WebSettings.getDefaultUserAgent(c)
-                        .replace("; wv", "")
-                        .replace(Regex("Version/\\d+(\\.\\d+)* "), "")
-                    // Don't announce the app's name on every request (Instagram blocks logins from apps)
-                    if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
-                        WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
-                    }
-                    CookieManager.getInstance().setAcceptCookie(true)
-                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                    webChromeClient = object : WebChromeClient() {
-                        override fun onProgressChanged(view: WebView, newProgress: Int) { progress = newProgress }
-                    }
-                    webViewClient = object : WebViewClient() {
-                        override fun onPageFinished(view: WebView, url: String) {
-                            // Close automatically as soon as you're logged in
-                            if (!closed && Cookies.save(ctx)) {
-                                closed = true
-                                onClose("Logged in ✓")
-                            }
-                        }
-
-                        override fun onReceivedError(view: WebView, request: WebResourceRequest, err: WebResourceError) {
-                            if (request.isForMainFrame) error = "Couldn't load Instagram (${err.description}). Check your internet and tap ↻."
-                        }
-                    }
-                    loadUrl("https://www.instagram.com/accounts/login/?next=%2F")
-                    webView = this
-                }
-            },
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-        )
-    }
-}
 
 // ---------------------------------------------------------------- Reels
 
@@ -197,6 +120,7 @@ fun ReelsScreen(toast: (String) -> Unit) {
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Header("Reels", "${ready.size} ready to post · ${downloading.size} downloading") }
         Updater.available?.let { u -> item { UpdateBanner(u, toast) } }
+        if (!LoginState.loggedIn) item { LoginCard(toast) }
         item {
             Panel {
                 Text("Mark a reel", fontWeight = FontWeight.SemiBold)
@@ -414,28 +338,24 @@ fun CaptionsScreen(toast: (String) -> Unit) {
 // ---------------------------------------------------------------- Settings
 
 @Composable
-fun SettingsScreen(toast: (String) -> Unit, onLogin: () -> Unit) {
+fun SettingsScreen(toast: (String) -> Unit) {
     val ctx = LocalContext.current
-    var refresh by remember { mutableStateOf(0) }
-    val loggedIn = remember(refresh) { Cookies.loggedIn(ctx) }
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Header("Settings") }
-        item { SectionTitle("Instagram login") }
+        item { SectionTitle("Instagram login (for downloading)") }
         item {
-            Panel {
-                Text(
-                    if (loggedIn) "Logged in ✓ — reels can be downloaded." else "Not logged in. Instagram usually needs a login before reels can be downloaded.",
-                    color = if (loggedIn) Green else Orange,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-                    Button(onClick = onLogin) { Text(if (loggedIn) "Log in again" else "Log in") }
-                    if (loggedIn) TextButton(onClick = {
+            if (LoginState.loggedIn) {
+                Panel {
+                    Text("Logged in ✓ — reels can be downloaded.", color = Green)
+                    TextButton(onClick = {
                         Cookies.clear(ctx)
-                        refresh++
+                        LoginState.refresh(ctx)
                         toast("Logged out.")
                     }) { Text("Log out", color = MaterialTheme.colorScheme.error) }
                 }
+            } else {
+                LoginCard(toast)
             }
         }
         item { SectionTitle("Downloads") }
@@ -487,5 +407,40 @@ fun UpdateBanner(u: Updater.Update, toast: (String) -> Unit) {
             ) { Text(if (p != null) "$p%" else "Update") }
         }
         if (p != null) LinearProgressIndicator(progress = { p / 100f }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+    }
+}
+
+@Composable
+fun LoginCard(toast: (String) -> Unit) {
+    val ctx = LocalContext.current
+    var paste by remember { mutableStateOf(false) }
+    var session by remember { mutableStateOf("") }
+    Panel {
+        Text("Log in to download reels", fontWeight = FontWeight.SemiBold)
+        Text("Without a login, some public reels still download — but Instagram blocks most.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+            Button(onClick = { ctx.startActivity(android.content.Intent(ctx, LoginActivity::class.java)) }) { Text("Log in") }
+            OutlinedButton(onClick = { paste = !paste }) { Text("Paste session ID") }
+        }
+        if (paste) {
+            Text(
+                """
+                If the login page stays blank:
+                1. On a computer, log in at instagram.com in Chrome.
+                2. Press F12 → Application → Cookies → https://www.instagram.com
+                3. Click “sessionid” and copy its Value.
+                4. Send it to your phone and paste it here.
+                """.trimIndent(),
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp),
+            )
+            OutlinedTextField(session, { session = it }, Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true,
+                label = { Text("sessionid value") })
+            Button(onClick = {
+                if (Cookies.saveSessionId(ctx, session)) {
+                    LoginState.refresh(ctx); session = ""; paste = false; toast("Logged in ✓")
+                } else toast("That doesn't look like a session ID.")
+            }, modifier = Modifier.padding(top = 8.dp)) { Text("Save") }
+        }
     }
 }
