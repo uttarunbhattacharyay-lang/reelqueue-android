@@ -29,6 +29,11 @@
             android:configChanges="orientation|screenSize|keyboardHidden" />
 
         <activity
+            android:name=".SnifferActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <activity
             android:name=".ClipboardActivity"
             android:exported="false"
             android:excludeFromRecents="true"

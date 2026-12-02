@@ -40,7 +40,7 @@ object SealEngine {
         "Seal engine: ${status?.name?.lowercase()?.replace('_', ' ') ?: "checked"}"
     }
 
-    suspend fun download(ctx: Context, url: String, id: Long): Downloaded = withContext(Dispatchers.IO) {
+    suspend fun download(ctx: Context, url: String, id: Long, referer: String? = null): Downloaded = withContext(Dispatchers.IO) {
         ensureInit(ctx)
         val dir = File(ctx.cacheDir, "dl/$id").apply { deleteRecursively(); mkdirs() }
 
@@ -52,6 +52,10 @@ object SealEngine {
         req.addOption("--no-warnings")
         req.addOption("--no-simulate")
         req.addOption("--dump-json")
+        if (referer != null) {
+            req.addOption("--add-header", "Referer:$referer")
+            req.addOption("--add-header", "User-Agent:${Finder.UA}")
+        }
         val cookies = Cookies.file(ctx)
         if (cookies.exists()) req.addOption("--cookies", cookies.absolutePath)
 

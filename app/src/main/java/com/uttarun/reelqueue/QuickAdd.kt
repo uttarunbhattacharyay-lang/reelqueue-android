@@ -18,19 +18,25 @@ import androidx.core.app.NotificationManagerCompat
 object ClipboardLink {
     private var lastHandled: String? = null
 
-    fun read(ctx: Context): String? {
+    private fun text(ctx: Context): String? {
         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val text = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString() ?: return null
-        return Engine.extractLink(text)?.takeIf { Engine.shortcode(it) != null }
+        return cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString()
     }
+
+    /** Any copied link (used by the notification / quick tile, which you tap on purpose). */
+    fun read(ctx: Context): String? = text(ctx)?.let { Engine.extractLink(it) }
+
+    /** Only copied Instagram reels (used when you simply open the app). */
+    private fun readInstagram(ctx: Context): String? =
+        text(ctx)?.let { Engine.extractInstagram(it) }?.takeIf { Engine.shortcode(it) != null }
 
     /** Marks the copied reel if it's new. Returns a message, or null if there was nothing new. */
     fun markIfNew(ctx: Context): String? {
-        val link = read(ctx) ?: return null
+        val link = readInstagram(ctx) ?: return null
         if (link == lastHandled) return null
         lastHandled = link
-        val code = Engine.shortcode(link)
-        if (Store.data.reels.any { Engine.shortcode(it.permalink) == code }) return null
+        val k = Engine.key(link)
+        if (Store.data.reels.any { Engine.key(it.permalink) == k }) return null
         return try { Engine.mark(ctx.applicationContext, link) } catch (e: Exception) { e.message }
     }
 }
@@ -50,7 +56,7 @@ class ClipboardActivity : ComponentActivity() {
         handled = true
         val link = ClipboardLink.read(this)
         val msg = if (link == null) {
-            "ReelQueue: copy a reel link in Instagram first"
+            "ReelQueue: copy a video link first"
         } else {
             try { Engine.mark(applicationContext, link) } catch (e: Exception) { "ReelQueue: ${e.message}" }
         }

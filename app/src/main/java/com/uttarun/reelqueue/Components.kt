@@ -128,7 +128,11 @@ fun ReelCard(
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     badge?.let { Pill(it) }
-                    Text(r.creator?.let { "@$it" } ?: "Reel", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        r.creator?.let { "@$it" }
+                            ?: runCatching { java.net.URL(r.permalink).host.removePrefix("www.") }.getOrNull() ?: "Video",
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
                 Text(
                     r.permalink,
@@ -138,7 +142,13 @@ fun ReelCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.clickable { runCatching { uri.openUri(r.permalink) } },
                 )
-                r.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                r.error?.let {
+                    Text(
+                        it,
+                        color = if (r.status == "downloading") MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 preview?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 7, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 6.dp))

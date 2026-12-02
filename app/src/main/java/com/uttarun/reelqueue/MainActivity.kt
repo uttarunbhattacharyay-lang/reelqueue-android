@@ -119,7 +119,7 @@ fun ReelsScreen(toast: (String) -> Unit) {
     val ctx = LocalContext.current
     val ready = d.reels.filter { it.status == "ready" }.sortedBy { it.addedAt }
     val downloading = d.reels.filter { it.status == "downloading" }.sortedBy { it.addedAt }
-    val failed = d.reels.filter { it.status == "failed" }
+    val failed = d.reels.filter { it.status == "failed" || it.status == "needs_browser" }
     val posted = d.reels.filter { it.status == "posted" }.sortedByDescending { it.postedAt ?: 0 }
     var link by rememberSaveable { mutableStateOf("") }
     var editing by remember { mutableStateOf<Long?>(null) }
@@ -133,17 +133,17 @@ fun ReelsScreen(toast: (String) -> Unit) {
             Panel {
                 Text("Mark a reel", fontWeight = FontWeight.SemiBold)
                 Text(
-                    "In Instagram: Share (paper plane) → Share to… → ReelQueue. Or tap Copy link, then open ReelQueue (or tap its notification / quick tile) — it's added automatically.",
+                    "In Instagram: Share → Share to… → ReelQueue. From any website or app: Share → ReelQueue, or paste the link here.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 2.dp),
                 )
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
                     OutlinedTextField(link, { link = it }, Modifier.weight(1f), singleLine = true,
-                        placeholder = { Text("instagram.com/reel/…") })
+                        placeholder = { Text("Reel or video link") })
                     Spacer(Modifier.width(8.dp))
                     Button(onClick = {
                         val l = Engine.extractLink(link)
-                        if (l == null) toast("Paste an Instagram reel link.")
+                        if (l == null) toast("Paste a video link.")
                         else {
                             try { toast(Engine.mark(ctx.applicationContext, l)); link = "" } catch (e: Exception) { toast(e.message ?: "Couldn't add that link.") }
                         }
@@ -184,7 +184,12 @@ fun ReelsScreen(toast: (String) -> Unit) {
             items(failed, key = { "f${it.id}" }) { r ->
                 ReelCard(r) {
                     TextButton(onClick = { Engine.delete(ctx, r.id) }) { Text("Remove") }
-                    OutlinedButton(onClick = { Engine.retry(ctx.applicationContext, r.id) }) { Text("Try again") }
+                    if (!Engine.isInstagram(r.permalink)) {
+                        OutlinedButton(onClick = { Engine.retry(ctx.applicationContext, r.id) }) { Text("Retry") }
+                        Button(onClick = { Engine.openFinder(ctx, r) }) { Text("Find video") }
+                    } else {
+                        OutlinedButton(onClick = { Engine.retry(ctx.applicationContext, r.id) }) { Text("Try again") }
+                    }
                 }
             }
         }

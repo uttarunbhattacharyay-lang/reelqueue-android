@@ -46,7 +46,7 @@ class ShareActivity : ComponentActivity() {
         Store.init(this)
         val link = Engine.extractLink(intent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty())
         val msg = if (link == null) {
-            "ReelQueue: no Instagram link found"
+            "ReelQueue: no link found"
         } else {
             try { Engine.mark(applicationContext, link) } catch (e: Exception) { "ReelQueue: ${e.message}" }
         }
@@ -58,15 +58,20 @@ class ShareActivity : ComponentActivity() {
 class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         Store.init(applicationContext)
-        Engine.downloadNow(applicationContext, inputData.getLong("reel", 0))
+        Engine.downloadNow(
+            applicationContext,
+            inputData.getLong("reel", 0),
+            inputData.getString("media"),
+            inputData.getString("referer"),
+        )
         return Result.success()
     }
 }
 
 object Work {
-    fun download(ctx: Context, reelId: Long) {
+    fun download(ctx: Context, reelId: Long, media: String? = null, referer: String? = null) {
         val req = OneTimeWorkRequestBuilder<DownloadWorker>()
-            .setInputData(workDataOf("reel" to reelId))
+            .setInputData(workDataOf("reel" to reelId, "media" to media, "referer" to referer))
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .build()
         // One download at a time, in the order you marked them

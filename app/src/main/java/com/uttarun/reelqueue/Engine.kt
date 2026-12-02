@@ -10,16 +10,27 @@ import android.net.Uri
 object Engine {
 
     /** Finds an Instagram reel/post link inside shared text. */
-    fun extractLink(text: String): String? =
+    fun extractInstagram(text: String): String? =
         Regex("https?://(?:www\\.)?instagram\\.com/\\S+").find(text)?.value?.substringBefore("?")?.trimEnd('.', ',', ')')
+
+    /** Finds any link inside shared text (Instagram links are cleaned up). */
+    fun extractLink(text: String): String? =
+        extractInstagram(text) ?: Regex("https?://[^\\s<>\"]+").find(text)?.value?.trimEnd('.', ',', ')')
+
+    fun isInstagram(url: String) = shortcode(url) != null
+
+    /** Same reel = same key, so nothing is added twice. */
+    fun key(url: String): String = shortcode(url)?.let { "ig:$it" } ?: url.substringBefore("#").trimEnd('/')
 
     fun shortcode(url: String): String? =
         Regex("instagram\\.com/(?:[A-Za-z0-9._]+/)?(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)").find(url)?.groupValues?.get(1)
 
     /** Adds a reel and starts downloading it. Returns a short message for the user. */
     fun mark(ctx: Context, link: String): String {
-        val code = shortcode(link) ?: throw IllegalArgumentException("That isn't a link to a reel.")
-        val existing = Store.data.reels.firstOrNull { shortcode(it.permalink) == code }
+        if (!link.startsWith("http")) throw IllegalArgumentException("That isn't a link.")
+        if (link.contains("instagram.com") && shortcode(link) == null) throw IllegalArgumentException("That isn't a link to a reel.")
+        val k = key(link)
+        val existing = Store.data.reels.firstOrNull { key(it.permalink) == k }
         if (existing != null) {
             return when (existing.status) {
                 "failed" -> { retry(ctx, existing.id); "Trying that reel again…" }
@@ -48,11 +59,42 @@ object Engine {
         Store.update { d -> d.copy(reels = d.reels.filter { it.id != id }) }
     }
 
+    /** You picked a video link in the "Find video" browser. */
+    fun downloadFound(ctx: Context, id: Long, mediaUrl: String, referer: String) {
+        setReel(id) { it.copy(status = "downloading", error = null) }
+        Work.download(ctx, id, mediaUrl, referer)
+    }
+
+    /**
+     * 1. Seal engine on the link. 2. If that fails (not Instagram): look inside the page's frames
+     * for the video link, like Chrome DevTools, and try each one. 3. Still nothing: ask to use "Find video".
+     */
+    private suspend fun fetchVideo(ctx: Context, r: Reel, mediaUrl: String?, referer: String?): Downloaded {
+        if (mediaUrl != null) return SealEngine.download(ctx, mediaUrl, r.id, referer)
+        val first = try {
+            return SealEngine.download(ctx, r.permalink, r.id)
+        } catch (e: Exception) {
+            e
+        }
+        if (isInstagram(r.permalink)) throw first
+        setReel(r.id) { it.copy(error = "Searching the page's frames for the video…") }
+        for (c in Finder.find(r.permalink).take(8)) {
+            try {
+                return SealEngine.download(ctx, c.url, r.id, c.referer)
+            } catch (e: Exception) {
+                // try the next link
+            }
+        }
+        throw NeedsBrowser()
+    }
+
+    class NeedsBrowser : Exception("Couldn't find the video automatically. Tap “Find video” to pick it from the page.")
+
     /** Runs in the background: download with Seal engine, then write the caption + hashtags. */
-    suspend fun downloadNow(ctx: Context, id: Long) {
+    suspend fun downloadNow(ctx: Context, id: Long, mediaUrl: String? = null, referer: String? = null) {
         val r = Store.data.reels.firstOrNull { it.id == id } ?: return
         try {
-            val dl = SealEngine.download(ctx, r.permalink, id)
+            val dl = fetchVideo(ctx, r, mediaUrl, referer)
             val (caption, tags) = Suggest.forReel(Store.data, dl.creator, dl.caption)
             Store.update { d ->
                 d.copy(
@@ -66,8 +108,17 @@ object Engine {
                 )
             }
         } catch (e: Exception) {
-            setReel(id) { it.copy(status = "failed", error = (e.message ?: e.toString()).take(300)) }
+            val status = if (e is NeedsBrowser) "needs_browser" else "failed"
+            setReel(id) { it.copy(status = status, error = (e.message ?: e.toString()).take(300)) }
         }
+    }
+
+    fun openFinder(ctx: Context, r: Reel) {
+        ctx.startActivity(
+            Intent(ctx, SnifferActivity::class.java)
+                .putExtra("reel", r.id).putExtra("url", r.permalink)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
     }
 
     fun fullText(r: Reel): String = listOf(r.caption.trim(), r.hashtags.trim()).filter { it.isNotEmpty() }.joinToString("\n\n")
